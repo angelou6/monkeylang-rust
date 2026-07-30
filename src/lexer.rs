@@ -6,7 +6,7 @@ pub struct Lexer {
     input: String,
     position: usize,
     read_position: usize,
-    ch: char
+    ch: char,
 }
 
 impl Lexer {
@@ -15,7 +15,7 @@ impl Lexer {
             input: input,
             position: 0,
             read_position: 0,
-            ch: NULL_BYTE
+            ch: NULL_BYTE,
         };
         lexer.read_char();
         lexer
@@ -78,48 +78,53 @@ impl Lexer {
             ')' => tok = Token::new(TokenType::Rparen, self.ch.into()),
             '{' => tok = Token::new(TokenType::Lbrace, self.ch.into()),
             '}' => tok = Token::new(TokenType::Rbrace, self.ch.into()),
-            '=' => tok = if self.peek_char() == '=' {
+            '=' => {
+                tok = if self.peek_char() == '=' {
                     self.read_char();
                     Token::new(TokenType::Eq, "==".to_owned())
                 } else {
                     Token::new(TokenType::Assign, self.ch.into())
-                },
-            '!' =>
+                }
+            }
+            '!' => {
                 tok = if self.peek_char() == '=' {
                     self.read_char();
                     Token::new(TokenType::NotEq, "!=".to_owned())
                 } else {
                     Token::new(TokenType::Bang, self.ch.into())
-                },
+                }
+            }
             '\0' => tok = Token::new(TokenType::EOF, self.ch.into()),
-            _ => if self.ch.is_alphabetic() {
+            _ => {
+                if self.ch.is_alphabetic() {
                     tok.literal = self.read_identifier().to_owned();
                     tok.token_type = TokenType::lookup_ident(&tok.literal);
-                    return tok
+                    return tok;
                 } else if self.ch.is_numeric() {
                     tok.literal = self.read_number().to_owned();
                     tok.token_type = TokenType::Int;
-                    return tok
+                    return tok;
                 } else {
                     tok = Token::new(TokenType::Illegal, self.ch.into())
                 }
+            }
         }
         self.read_char();
-        return tok
+        return tok;
     }
 }
 
 // This is why tests should be in their own files...
 #[cfg(test)]
 mod tests {
-    use crate::token::{TokenType};
+    use crate::token::TokenType;
 
-use super::*;
+    use super::*;
     #[test]
     fn test_next_token() {
         struct TestCase {
             expected_token: TokenType,
-            expected_literal: String
+            expected_literal: String,
         }
 
         let input = "let five = 5;
@@ -143,80 +148,302 @@ use super::*;
         10 != 9;
         ";
         let test_cases: [TestCase; 74] = [
-            TestCase {expected_token: TokenType::Let, expected_literal: "let".to_owned()},
-            TestCase {expected_token: TokenType::Ident, expected_literal: "five".to_owned()},
-            TestCase {expected_token: TokenType::Assign, expected_literal: "=".to_owned()},
-            TestCase {expected_token: TokenType::Int, expected_literal: "5".to_owned()},
-            TestCase {expected_token: TokenType::Semicolon, expected_literal: ";".to_owned()},
-            TestCase {expected_token: TokenType::Let, expected_literal: "let".to_owned()},
-            TestCase {expected_token: TokenType::Ident, expected_literal: "ten".to_owned()},
-            TestCase {expected_token: TokenType::Assign, expected_literal: "=".to_owned()},
-            TestCase {expected_token: TokenType::Int, expected_literal: "10".to_owned()},
-            TestCase {expected_token: TokenType::Semicolon, expected_literal: ";".to_owned()},
-            TestCase {expected_token: TokenType::Let, expected_literal: "let".to_owned()},
-            TestCase {expected_token: TokenType::Ident, expected_literal: "add".to_owned()},
-            TestCase {expected_token: TokenType::Assign, expected_literal: "=".to_owned()},
-            TestCase {expected_token: TokenType::Function, expected_literal: "fn".to_owned()},
-            TestCase {expected_token: TokenType::Lparen, expected_literal: "(".to_owned()},
-            TestCase {expected_token: TokenType::Ident, expected_literal: "x".to_owned()},
-            TestCase {expected_token: TokenType::Comma, expected_literal: ",".to_owned()},
-            TestCase {expected_token: TokenType::Ident, expected_literal: "y".to_owned()},
-            TestCase {expected_token: TokenType::Rparen, expected_literal: ")".to_owned()},
-            TestCase {expected_token: TokenType::Lbrace, expected_literal: "{".to_owned()},
-            TestCase {expected_token: TokenType::Ident, expected_literal: "x".to_owned()},
-            TestCase {expected_token: TokenType::Plus, expected_literal: "+".to_owned()},
-            TestCase {expected_token: TokenType::Ident, expected_literal: "y".to_owned()},
-            TestCase {expected_token: TokenType::Semicolon, expected_literal: ";".to_owned()},
-            TestCase {expected_token: TokenType::Rbrace, expected_literal: "}".to_owned()},
-            TestCase {expected_token: TokenType::Semicolon, expected_literal: ";".to_owned()},
-            TestCase {expected_token: TokenType::Let, expected_literal: "let".to_owned()},
-            TestCase {expected_token: TokenType::Ident, expected_literal: "result".to_owned()},
-            TestCase {expected_token: TokenType::Assign, expected_literal: "=".to_owned()},
-            TestCase {expected_token: TokenType::Ident, expected_literal: "add".to_owned()},
-            TestCase {expected_token: TokenType::Lparen, expected_literal: "(".to_owned()},
-            TestCase {expected_token: TokenType::Ident, expected_literal: "five".to_owned()},
-            TestCase {expected_token: TokenType::Comma, expected_literal: ",".to_owned()},
-            TestCase {expected_token: TokenType::Ident, expected_literal: "ten".to_owned()},
-            TestCase {expected_token: TokenType::Rparen, expected_literal: ")".to_owned()},
-            TestCase {expected_token: TokenType::Semicolon, expected_literal: ";".to_owned()},
-            TestCase {expected_token: TokenType::Bang, expected_literal: "!".to_owned()},
-            TestCase {expected_token: TokenType::Minus, expected_literal: "-".to_owned()},
-            TestCase {expected_token: TokenType::Slash, expected_literal: "/".to_owned()},
-            TestCase {expected_token: TokenType::Asterisk, expected_literal: "*".to_owned()},
-            TestCase {expected_token: TokenType::Int, expected_literal: "5".to_owned()},
-            TestCase {expected_token: TokenType::Semicolon, expected_literal: ";".to_owned()},
-            TestCase {expected_token: TokenType::Int, expected_literal: "5".to_owned()},
-            TestCase {expected_token: TokenType::Lt, expected_literal: "<".to_owned()},
-            TestCase {expected_token: TokenType::Int, expected_literal: "10".to_owned()},
-            TestCase {expected_token: TokenType::Gt, expected_literal: ">".to_owned()},
-            TestCase {expected_token: TokenType::Int, expected_literal: "5".to_owned()},
-            TestCase {expected_token: TokenType::Semicolon, expected_literal: ";".to_owned()},
-            TestCase {expected_token: TokenType::If, expected_literal: "if".to_owned()},
-            TestCase {expected_token: TokenType::Lparen, expected_literal: "(".to_owned()},
-            TestCase {expected_token: TokenType::Int, expected_literal: "5".to_owned()},
-            TestCase {expected_token: TokenType::Lt, expected_literal: "<".to_owned()},
-            TestCase {expected_token: TokenType::Int, expected_literal: "10".to_owned()},
-            TestCase {expected_token: TokenType::Rparen, expected_literal: ")".to_owned()},
-            TestCase {expected_token: TokenType::Lbrace, expected_literal: "{".to_owned()},
-            TestCase {expected_token: TokenType::Return, expected_literal: "return".to_owned()},
-            TestCase {expected_token: TokenType::True, expected_literal: "true".to_owned()},
-            TestCase {expected_token: TokenType::Semicolon, expected_literal: ";".to_owned()},
-            TestCase {expected_token: TokenType::Rbrace, expected_literal: "}".to_owned()},
-            TestCase {expected_token: TokenType::Else, expected_literal: "else".to_owned()},
-            TestCase {expected_token: TokenType::Lbrace, expected_literal: "{".to_owned()},
-            TestCase {expected_token: TokenType::Return, expected_literal: "return".to_owned()},
-            TestCase {expected_token: TokenType::False, expected_literal: "false".to_owned()},
-            TestCase {expected_token: TokenType::Semicolon, expected_literal: ";".to_owned()},
-            TestCase {expected_token: TokenType::Rbrace, expected_literal: "}".to_owned()},
-            TestCase {expected_token: TokenType::Int, expected_literal: "10".to_owned()},
-            TestCase {expected_token: TokenType::Eq, expected_literal: "==".to_owned()},
-            TestCase {expected_token: TokenType::Int, expected_literal: "10".to_owned()},
-            TestCase {expected_token: TokenType::Semicolon, expected_literal: ";".to_owned()},
-            TestCase {expected_token: TokenType::Int, expected_literal: "10".to_owned()},
-            TestCase {expected_token: TokenType::NotEq, expected_literal: "!=".to_owned()},
-            TestCase {expected_token: TokenType::Int, expected_literal: "9".to_owned()},
-            TestCase {expected_token: TokenType::Semicolon, expected_literal: ";".to_owned()},
-            TestCase {expected_token: TokenType::EOF, expected_literal: NULL_BYTE.into()},
+            TestCase {
+                expected_token: TokenType::Let,
+                expected_literal: "let".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Ident,
+                expected_literal: "five".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Assign,
+                expected_literal: "=".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Int,
+                expected_literal: "5".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Semicolon,
+                expected_literal: ";".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Let,
+                expected_literal: "let".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Ident,
+                expected_literal: "ten".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Assign,
+                expected_literal: "=".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Int,
+                expected_literal: "10".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Semicolon,
+                expected_literal: ";".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Let,
+                expected_literal: "let".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Ident,
+                expected_literal: "add".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Assign,
+                expected_literal: "=".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Function,
+                expected_literal: "fn".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Lparen,
+                expected_literal: "(".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Ident,
+                expected_literal: "x".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Comma,
+                expected_literal: ",".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Ident,
+                expected_literal: "y".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Rparen,
+                expected_literal: ")".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Lbrace,
+                expected_literal: "{".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Ident,
+                expected_literal: "x".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Plus,
+                expected_literal: "+".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Ident,
+                expected_literal: "y".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Semicolon,
+                expected_literal: ";".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Rbrace,
+                expected_literal: "}".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Semicolon,
+                expected_literal: ";".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Let,
+                expected_literal: "let".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Ident,
+                expected_literal: "result".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Assign,
+                expected_literal: "=".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Ident,
+                expected_literal: "add".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Lparen,
+                expected_literal: "(".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Ident,
+                expected_literal: "five".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Comma,
+                expected_literal: ",".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Ident,
+                expected_literal: "ten".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Rparen,
+                expected_literal: ")".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Semicolon,
+                expected_literal: ";".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Bang,
+                expected_literal: "!".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Minus,
+                expected_literal: "-".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Slash,
+                expected_literal: "/".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Asterisk,
+                expected_literal: "*".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Int,
+                expected_literal: "5".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Semicolon,
+                expected_literal: ";".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Int,
+                expected_literal: "5".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Lt,
+                expected_literal: "<".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Int,
+                expected_literal: "10".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Gt,
+                expected_literal: ">".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Int,
+                expected_literal: "5".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Semicolon,
+                expected_literal: ";".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::If,
+                expected_literal: "if".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Lparen,
+                expected_literal: "(".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Int,
+                expected_literal: "5".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Lt,
+                expected_literal: "<".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Int,
+                expected_literal: "10".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Rparen,
+                expected_literal: ")".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Lbrace,
+                expected_literal: "{".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Return,
+                expected_literal: "return".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::True,
+                expected_literal: "true".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Semicolon,
+                expected_literal: ";".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Rbrace,
+                expected_literal: "}".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Else,
+                expected_literal: "else".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Lbrace,
+                expected_literal: "{".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Return,
+                expected_literal: "return".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::False,
+                expected_literal: "false".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Semicolon,
+                expected_literal: ";".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Rbrace,
+                expected_literal: "}".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Int,
+                expected_literal: "10".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Eq,
+                expected_literal: "==".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Int,
+                expected_literal: "10".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Semicolon,
+                expected_literal: ";".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Int,
+                expected_literal: "10".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::NotEq,
+                expected_literal: "!=".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Int,
+                expected_literal: "9".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::Semicolon,
+                expected_literal: ";".to_owned(),
+            },
+            TestCase {
+                expected_token: TokenType::EOF,
+                expected_literal: NULL_BYTE.into(),
+            },
         ];
 
         let mut lexer = Lexer::new(input.into());
