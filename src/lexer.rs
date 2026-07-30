@@ -1,16 +1,18 @@
+use std::rc::Rc;
+
 use crate::token::{Token, TokenType};
 
 static NULL_BYTE: char = '\0';
 
-pub struct Lexer {
-    input: String,
+pub struct Lexer<'a> {
+    input: &'a str,
     position: usize,
     read_position: usize,
     ch: char,
 }
 
-impl Lexer {
-    pub fn new(input: String) -> Self {
+impl<'a> Lexer<'a> {
+    pub fn new(input: &'a str) -> Self {
         let mut lexer = Self {
             input: input,
             position: 0,
@@ -66,24 +68,24 @@ impl Lexer {
         self.skip_whitespace();
 
         match self.ch {
-            '+' => tok = Token::new(TokenType::Plus, self.ch.into()),
-            '-' => tok = Token::new(TokenType::Minus, self.ch.into()),
-            '/' => tok = Token::new(TokenType::Slash, self.ch.into()),
-            '*' => tok = Token::new(TokenType::Asterisk, self.ch.into()),
-            '<' => tok = Token::new(TokenType::Lt, self.ch.into()),
-            '>' => tok = Token::new(TokenType::Gt, self.ch.into()),
-            ';' => tok = Token::new(TokenType::Semicolon, self.ch.into()),
-            ',' => tok = Token::new(TokenType::Comma, self.ch.into()),
-            '(' => tok = Token::new(TokenType::Lparen, self.ch.into()),
-            ')' => tok = Token::new(TokenType::Rparen, self.ch.into()),
-            '{' => tok = Token::new(TokenType::Lbrace, self.ch.into()),
-            '}' => tok = Token::new(TokenType::Rbrace, self.ch.into()),
+            '+' => tok = Token::new(TokenType::Plus, self.ch.to_string()),
+            '-' => tok = Token::new(TokenType::Minus, self.ch.to_string()),
+            '/' => tok = Token::new(TokenType::Slash, self.ch.to_string()),
+            '*' => tok = Token::new(TokenType::Asterisk, self.ch.to_string()),
+            '<' => tok = Token::new(TokenType::Lt, self.ch.to_string()),
+            '>' => tok = Token::new(TokenType::Gt, self.ch.to_string()),
+            ';' => tok = Token::new(TokenType::Semicolon, self.ch.to_string()),
+            ',' => tok = Token::new(TokenType::Comma, self.ch.to_string()),
+            '(' => tok = Token::new(TokenType::Lparen, self.ch.to_string()),
+            ')' => tok = Token::new(TokenType::Rparen, self.ch.to_string()),
+            '{' => tok = Token::new(TokenType::Lbrace, self.ch.to_string()),
+            '}' => tok = Token::new(TokenType::Rbrace, self.ch.to_string()),
             '=' => {
                 tok = if self.peek_char() == '=' {
                     self.read_char();
-                    Token::new(TokenType::Eq, "==".to_owned())
+                    Token::new(TokenType::Eq, "==")
                 } else {
-                    Token::new(TokenType::Assign, self.ch.into())
+                    Token::new(TokenType::Assign, self.ch.to_string())
                 }
             }
             '!' => {
@@ -91,21 +93,21 @@ impl Lexer {
                     self.read_char();
                     Token::new(TokenType::NotEq, "!=".to_owned())
                 } else {
-                    Token::new(TokenType::Bang, self.ch.into())
+                    Token::new(TokenType::Bang, self.ch.to_string())
                 }
             }
-            '\0' => tok = Token::new(TokenType::EOF, self.ch.into()),
+            '\0' => tok = Token::new(TokenType::EOF, self.ch.to_string()),
             _ => {
                 if self.ch.is_alphabetic() {
-                    tok.literal = self.read_identifier().to_owned();
+                    tok.literal = Rc::from(self.read_identifier());
                     tok.token_type = TokenType::lookup_ident(&tok.literal);
                     return tok;
                 } else if self.ch.is_numeric() {
-                    tok.literal = self.read_number().to_owned();
+                    tok.literal = Rc::from(self.read_number());
                     tok.token_type = TokenType::Int;
                     return tok;
                 } else {
-                    tok = Token::new(TokenType::Illegal, self.ch.into())
+                    tok = Token::new(TokenType::Illegal, self.ch.to_string())
                 }
             }
         }
@@ -450,7 +452,7 @@ mod tests {
         for tt in test_cases.iter() {
             let token = lexer.next_token();
             assert_eq!(token.token_type, tt.expected_token);
-            assert_eq!(token.literal, tt.expected_literal);
+            assert_eq!(token.literal.to_string(), tt.expected_literal);
         }
     }
 }

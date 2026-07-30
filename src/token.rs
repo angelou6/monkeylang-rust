@@ -1,4 +1,6 @@
-#[derive(PartialEq, Debug)]
+use std::rc::Rc;
+
+#[derive(PartialEq, Debug, Clone, Eq, PartialOrd, Ord, Hash)]
 pub enum TokenType {
     Illegal,
     EOF,
@@ -33,7 +35,7 @@ pub enum TokenType {
     False,
     If,
     Else,
-    Return
+    Return,
 }
 
 impl std::fmt::Display for TokenType {
@@ -52,34 +54,39 @@ impl TokenType {
             "if" => Some(Self::If),
             "else" => Some(Self::Else),
             "return" => Some(Self::Return),
-            _ => None
+            _ => None,
         }
     }
 
     pub fn lookup_ident(ident: &str) -> Self {
         match Self::keywords(ident) {
             Some(keyword) => keyword,
-            None => Self::Ident
+            None => Self::Ident,
         }
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct Token {
     pub token_type: TokenType,
-    pub literal: String
+    pub literal: Rc<str>,
 }
 
 impl Token {
-    pub fn new(token_type: TokenType, literal: String) -> Self {
+    pub fn new(token_type: TokenType, literal: impl Into<Rc<str>>) -> Self {
         Self {
             token_type: token_type,
-            literal: literal
+            literal: literal.into(),
         }
     }
 }
 
 impl std::fmt::Display for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "token_type: {}, literal: {}", self.token_type, self.literal)
+        write!(
+            f,
+            "token_type: {}, literal: {}",
+            self.token_type, self.literal
+        )
     }
 }

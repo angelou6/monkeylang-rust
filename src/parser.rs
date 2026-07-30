@@ -1,0 +1,1338 @@
+use std::{collections::HashMap, sync::LazyLock, vec};
+
+use crate::{
+    ast::{self, Expression},
+    lexer,
+    token::{Token, TokenType},
+};
+
+type PrefixParseFn<'src> = fn(&mut Parser<'src>) -> Option<Box<dyn ast::Expression>>;
+type InfixParseFn<'src> =
+    fn(&mut Parser<'src>, Box<dyn ast::Expression>) -> Box<dyn ast::Expression>;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Precedence {
+    Lowest,
+    Equals,
+    LessGreater,
+    Sum,
+    Product,
+    Prefix,
+    Call,
+}
+
+static PRECEDENCES: LazyLock<HashMap<TokenType, Precedence>> = LazyLock::new(|| {
+    HashMap::from([
+        (TokenType::Eq, Precedence::Equals),
+        (TokenType::NotEq, Precedence::Equals),
+        (TokenType::Lt, Precedence::LessGreater),
+        (TokenType::Gt, Precedence::LessGreater),
+        (TokenType::Plus, Precedence::Sum),
+        (TokenType::Minus, Precedence::Sum),
+        (TokenType::Slash, Precedence::Product),
+        (TokenType::Asterisk, Precedence::Product),
+        (TokenType::Lparen, Precedence::Call),
+    ])
+});
+
+pub struct Parser<'a> {
+    lexer: lexer::Lexer<'a>,
+    pub errors: Vec<String>,
+
+    cur_token: Token,
+    peek_token: Token,
+
+    prefix_parse_fns: HashMap<TokenType, PrefixParseFn<'a>>,
+    infix_parse_fns: HashMap<TokenType, InfixParseFn<'a>>,
+}
+
+impl<'a> Parser<'a> {
+    pub fn new(l: lexer::Lexer<'a>) -> Self {
+        let mut p = Self {
+            lexer: l,
+            errors: vec![],
+            cur_token: Token::new(TokenType::EOF, "\0"),
+            peek_token: Token::new(TokenType::EOF, "\0"),
+            prefix_parse_fns: HashMap::new(),
+            infix_parse_fns: HashMap::new(),
+        };
+
+        p.next_token();
+        p.next_token();
+
+        p.register_prefix(TokenType::Ident, Parser::parse_identifier);
+        p.register_prefix(TokenType::Int, Parser::parse_integer_literal);
+        p.register_prefix(TokenType::Bang, Parser::parse_prefix_expression);
+        p.register_prefix(TokenType::Minus, Parser::parse_prefix_expression);
+        p.register_prefix(TokenType::True, Parser::parse_boolean);
+        p.register_prefix(TokenType::False, Parser::parse_boolean);
+        p.register_prefix(TokenType::Lparen, Parser::parse_grouped_expression);
+        p.register_prefix(TokenType::If, Parser::parse_if_expression);
+        p.register_prefix(TokenType::Function, Parser::parse_function_literal);
+
+        p.register_infix(TokenType::Plus, Parser::parse_infix_expression);
+        p.register_infix(TokenType::Minus, Parser::parse_infix_expression);
+        p.register_infix(TokenType::Slash, Parser::parse_infix_expression);
+        p.register_infix(TokenType::Asterisk, Parser::parse_infix_expression);
+        p.register_infix(TokenType::Eq, Parser::parse_infix_expression);
+        p.register_infix(TokenType::NotEq, Parser::parse_infix_expression);
+        p.register_infix(TokenType::Lt, Parser::parse_infix_expression);
+        p.register_infix(TokenType::Gt, Parser::parse_infix_expression);
+        p.register_infix(TokenType::Lparen, Parser::parse_call_expression);
+
+        p
+    }
+
+    fn register_prefix(&mut self, token_type: TokenType, func: PrefixParseFn<'a>) {
+        self.prefix_parse_fns.insert(token_type, func);
+    }
+
+    fn register_infix(&mut self, token_type: TokenType, func: InfixParseFn<'a>) {
+        self.infix_parse_fns.insert(token_type, func);
+    }
+
+    fn peek_error(&mut self, tok: &TokenType) {
+        self.errors.push(format!(
+            "expected next token to be {}, got {} instead",
+            tok, self.peek_token.token_type
+        ));
+    }
+
+    fn peek_precedence(&self) -> Precedence {
+        PRECEDENCES
+            .get(&self.peek_token.token_type)
+            .copied()
+            .unwrap_or(Precedence::Lowest)
+    }
+
+    fn current_precedence(&self) -> Precedence {
+        PRECEDENCES
+            .get(&self.cur_token.token_type)
+            .copied()
+            .unwrap_or(Precedence::Lowest)
+    }
+
+    fn next_token(&mut self) {
+        self.cur_token = std::mem::replace(&mut self.peek_token, self.lexer.next_token());
+    }
+
+    fn current_token_is(&self, tok: TokenType) -> bool {
+        self.cur_token.token_type == tok
+    }
+
+    fn peek_token_is(&self, tok: &TokenType) -> bool {
+        self.peek_token.token_type == *tok
+    }
+
+    fn expect_peek(&mut self, tok: TokenType) -> bool {
+        if self.peek_token_is(&tok) {
+            self.next_token();
+            return true;
+        }
+        self.peek_error(&tok);
+        false
+    }
+
+    fn parse_prefix_expression(&mut self) -> Option<Box<dyn ast::Expression>> {
+        let tok = self.cur_token.clone();
+        self.next_token();
+
+        Some(Box::new(ast::PrefixExpression {
+            token: tok.clone(),
+            operator: tok.literal,
+            right: self.parse_expression(Precedence::Prefix),
+        }))
+    }
+
+    fn parse_call_expression(
+        &mut self,
+        function: Box<dyn ast::Expression>,
+    ) -> Box<dyn ast::Expression> {
+        Box::new(ast::CallExpression {
+            token: self.cur_token.clone(),
+            function: function,
+            arguments: self.parse_call_arguments(),
+        })
+    }
+
+    fn parse_call_arguments(&mut self) -> Vec<Box<dyn ast::Expression>> {
+        let mut args = vec![];
+        if self.peek_token_is(&TokenType::Rparen) {
+            self.next_token();
+            return args;
+        }
+
+        self.next_token();
+        args.push(self.parse_expression(Precedence::Lowest).unwrap());
+
+        while self.peek_token_is(&TokenType::Comma) {
+            self.next_token();
+            self.next_token();
+            args.push(self.parse_expression(Precedence::Lowest).unwrap());
+        }
+
+        if !self.expect_peek(TokenType::Rparen) {
+            return vec![];
+        }
+
+        args
+    }
+
+    fn parse_infix_expression(
+        &mut self,
+        left: Box<dyn ast::Expression>,
+    ) -> Box<dyn ast::Expression> {
+        let tok = self.cur_token.clone();
+        let precedence = self.current_precedence();
+        self.next_token();
+
+        Box::new(ast::InfixExpression {
+            token: tok.clone(),
+            operator: tok.literal,
+            left: left,
+            right: self.parse_expression(precedence).unwrap(),
+        })
+    }
+
+    fn parse_identifier(&mut self) -> Option<Box<dyn ast::Expression>> {
+        Some(Box::new(ast::Identifier {
+            token: self.cur_token.clone(),
+            value: self.cur_token.literal.clone(),
+        }))
+    }
+
+    fn parse_let_statement(&mut self) -> Option<ast::LetStatement> {
+        let token = self.cur_token.clone();
+
+        if !self.expect_peek(TokenType::Ident) {
+            return None;
+        }
+
+        let name = ast::Identifier {
+            token: self.cur_token.clone(),
+            value: self.cur_token.literal.clone(),
+        };
+
+        if !self.expect_peek(TokenType::Assign) {
+            return None;
+        }
+
+        self.next_token();
+
+        let value = self.parse_expression(Precedence::Lowest);
+
+        while !self.current_token_is(TokenType::Semicolon) && !self.current_token_is(TokenType::EOF)
+        {
+            self.next_token();
+        }
+
+        Some(ast::LetStatement {
+            token: token,
+            name: name,
+            value: value,
+        })
+    }
+
+    fn parse_boolean(&mut self) -> Option<Box<dyn Expression>> {
+        Some(Box::new(ast::Boolean {
+            token: self.cur_token.clone(),
+            value: self.current_token_is(TokenType::True),
+        }))
+    }
+
+    fn parse_grouped_expression(&mut self) -> Option<Box<dyn Expression>> {
+        self.next_token();
+        let exp = self.parse_expression(Precedence::Lowest);
+
+        if !self.expect_peek(TokenType::Rparen) {
+            None
+        } else {
+            exp
+        }
+    }
+
+    fn parse_block_statement(&mut self) -> ast::BlockStatement {
+        let mut block = ast::BlockStatement {
+            token: self.cur_token.clone(),
+            statements: vec![],
+        };
+
+        self.next_token();
+
+        while !self.current_token_is(TokenType::Rbrace) && !self.current_token_is(TokenType::EOF) {
+            let stmt = self.parse_statement();
+            if let Some(s) = stmt {
+                block.statements.push(s);
+            }
+            self.next_token();
+        }
+
+        block
+    }
+
+    fn parse_if_expression(&mut self) -> Option<Box<dyn Expression>> {
+        let tok = self.cur_token.clone();
+
+        if !self.expect_peek(TokenType::Lparen) {
+            return None;
+        }
+        self.next_token();
+        let condition = self.parse_expression(Precedence::Lowest);
+
+        if !self.expect_peek(TokenType::Rparen) {
+            return None;
+        }
+
+        if !self.expect_peek(TokenType::Lbrace) {
+            return None;
+        }
+
+        let consequence = self.parse_block_statement();
+        // 10:29 AM.
+        // No he dormido. Mi cerebro se está empezando a apagar.
+        let mut alternative: Option<ast::BlockStatement> = None;
+
+        if self.peek_token_is(&TokenType::Else) {
+            self.next_token();
+            if self.expect_peek(TokenType::Lbrace) {
+                alternative = Some(self.parse_block_statement());
+            }
+        }
+
+        Some(Box::new(ast::IfExpression {
+            token: tok,
+            condition: condition.unwrap(),
+            consequence: Some(consequence),
+            alternative: alternative,
+        }))
+    }
+
+    fn parse_function_parameters(&mut self) -> Vec<ast::Identifier> {
+        let mut identifiers = vec![];
+
+        if self.peek_token_is(&TokenType::Rparen) {
+            self.next_token();
+            return identifiers;
+        }
+
+        self.next_token();
+
+        identifiers.push(ast::Identifier {
+            token: self.cur_token.clone(),
+            value: self.cur_token.literal.clone(),
+        });
+
+        while self.peek_token_is(&TokenType::Comma) {
+            self.next_token();
+            self.next_token();
+            identifiers.push(ast::Identifier {
+                token: self.cur_token.clone(),
+                value: self.cur_token.literal.clone(),
+            });
+        }
+
+        if !self.expect_peek(TokenType::Rparen) {
+            return vec![];
+        }
+
+        identifiers
+    }
+
+    fn parse_function_literal(&mut self) -> Option<Box<dyn Expression>> {
+        let tok = self.cur_token.clone();
+        if !self.expect_peek(TokenType::Lparen) {
+            return None;
+        }
+        let params = self.parse_function_parameters();
+
+        if !self.expect_peek(TokenType::Lbrace) {
+            return None;
+        }
+
+        Some(Box::new(ast::FunctionLiteral {
+            token: tok,
+            parameters: params,
+            body: Some(self.parse_block_statement()),
+        }))
+    }
+
+    fn parse_return_statement(&mut self) -> ast::ReturnStatement {
+        let mut stmt = ast::ReturnStatement {
+            token: self.cur_token.clone(),
+            return_value: None,
+        };
+
+        self.next_token();
+        stmt.return_value = self.parse_expression(Precedence::Lowest);
+        while !self.current_token_is(TokenType::Semicolon) {
+            self.next_token();
+        }
+
+        stmt
+    }
+
+    fn no_prefix_parse_fn_error(&mut self, tok: &TokenType) {
+        self.errors
+            .push(format!("no prefix parse function for {} found", tok));
+    }
+
+    fn parse_expression(&mut self, precedence: Precedence) -> Option<Box<dyn ast::Expression>> {
+        match self.prefix_parse_fns.get(&self.cur_token.token_type) {
+            None => {
+                let tt = self.cur_token.token_type.clone();
+                self.no_prefix_parse_fn_error(&tt);
+                None
+            }
+            Some(s) => {
+                let mut left_exp = s(self)?;
+                while !self.peek_token_is(&TokenType::Semicolon)
+                    && precedence < self.peek_precedence()
+                {
+                    let infix = match self
+                        .infix_parse_fns
+                        .get(&self.peek_token.token_type)
+                        .copied()
+                    {
+                        None => return Some(left_exp),
+                        Some(f) => f,
+                    };
+
+                    self.next_token();
+                    left_exp = infix(self, left_exp);
+                }
+                Some(left_exp)
+            }
+        }
+    }
+
+    fn parse_integer_literal(&mut self) -> Option<Box<dyn ast::Expression>> {
+        match self.cur_token.literal.parse::<i64>() {
+            Ok(value) => Some(Box::new(ast::IntegerLiteral {
+                token: self.cur_token.clone(),
+                value: value,
+            })),
+            Err(_) => {
+                self.errors.push(format!(
+                    "could not parse {} as integer",
+                    self.cur_token.literal
+                ));
+                None
+            }
+        }
+    }
+
+    fn parse_expression_statement(&mut self) -> ast::ExpressionStatement {
+        let mut stmt = ast::ExpressionStatement {
+            token: self.cur_token.clone(),
+            expression: None,
+        };
+
+        stmt.expression = self.parse_expression(Precedence::Lowest);
+
+        if self.peek_token_is(&TokenType::Semicolon) {
+            self.next_token();
+        }
+
+        stmt
+    }
+
+    fn parse_statement(&mut self) -> Option<Box<dyn ast::Statement>> {
+        match self.cur_token.token_type {
+            TokenType::Let => Some(Box::new(self.parse_let_statement()?)),
+            TokenType::Return => Some(Box::new(self.parse_return_statement())),
+            _ => Some(Box::new(self.parse_expression_statement())),
+        }
+    }
+
+    pub fn parse_program(&mut self) -> Option<ast::Program> {
+        let mut program = ast::Program { statements: vec![] };
+        while self.cur_token.token_type != TokenType::EOF {
+            let statement = self.parse_statement();
+            if let Some(stmt) = statement {
+                program.statements.push(stmt);
+            }
+            self.next_token();
+        }
+
+        Some(program)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{ast::Node, lexer::Lexer};
+
+    use super::*;
+
+    #[derive(Copy, Clone)]
+    enum Expected<'a> {
+        Int(i32),
+        Int64(i64),
+        Str(&'a str),
+        Bool(bool),
+    }
+
+    fn literal_expression_helper(exp: &dyn ast::Expression, expected: Expected) {
+        match expected {
+            Expected::Int(e) => integer_literal_helper(exp, e as i64),
+            Expected::Int64(e) => integer_literal_helper(exp, e),
+            Expected::Str(e) => identifier_helper(exp, e),
+            Expected::Bool(e) => boolean_helper(exp, e),
+        }
+    }
+
+    fn boolean_helper(exp: &dyn ast::Expression, value: bool) {
+        let ident = exp
+            .as_any()
+            .downcast_ref::<ast::Boolean>()
+            .expect("exp not *ast.Boolean.");
+
+        assert_eq!(
+            ident.value, value,
+            "ident.Value not {}. got {}",
+            value, ident.value
+        );
+    }
+
+    fn let_test_helper(s: &dyn ast::Statement, name: &str) {
+        assert_eq!(
+            s.token_literal(),
+            "let",
+            "s.TokenLiteral not 'let'. got={}",
+            s.token_literal()
+        );
+
+        let let_stmt = s
+            .as_any()
+            .downcast_ref::<ast::LetStatement>()
+            .expect("s not *ast.LetStatement.");
+
+        assert_eq!(
+            let_stmt.name.value.to_string(),
+            name,
+            "letStmt.Name.Value not '{name}'. got={}",
+            let_stmt.name.value
+        );
+
+        assert_eq!(
+            let_stmt.name.token_literal(),
+            name,
+            "s.Name not '{name}'. got={}",
+            let_stmt.name
+        )
+    }
+
+    fn integer_literal_helper(il: &dyn ast::Expression, value: i64) {
+        let integ = il
+            .as_any()
+            .downcast_ref::<ast::IntegerLiteral>()
+            .expect("il not *ast.IntegerLiteral.");
+
+        assert_eq!(
+            integ.value, value,
+            "integ.Value not {}. got {}",
+            value, integ.value
+        );
+        assert_eq!(
+            integ.token_literal(),
+            value.to_string(),
+            "integ.TokenLiteral not {}. got {}",
+            value,
+            integ.value
+        );
+    }
+
+    fn identifier_helper(exp: &dyn ast::Expression, value: &str) {
+        let ident = exp
+            .as_any()
+            .downcast_ref::<ast::Identifier>()
+            .expect("exp not *ast.Identifier.");
+
+        assert_eq!(
+            ident.value.to_string(),
+            value,
+            "ident.Value not {}. got {}",
+            value,
+            ident.value
+        );
+
+        assert_eq!(
+            ident.token_literal(),
+            value,
+            "ident.TokenLiteral not {}. got {}",
+            value,
+            ident.token_literal()
+        );
+    }
+
+    fn infix_expression_helper(
+        exp: &Box<dyn ast::Expression>,
+        left: Expected,
+        operator: &str,
+        right: Expected,
+    ) {
+        let op_exp = exp
+            .as_any()
+            .downcast_ref::<ast::InfixExpression>()
+            .expect("exp is not ast.InfixExpression.");
+
+        literal_expression_helper(&*op_exp.left, left);
+
+        assert_eq!(
+            op_exp.operator.to_string(),
+            operator,
+            "exp.Operator is not '{}'. got {}",
+            operator,
+            op_exp.operator
+        );
+
+        literal_expression_helper(&*op_exp.right, right);
+    }
+
+    fn check_parser_error(p: Parser) {
+        if p.errors.is_empty() {
+            return;
+        }
+
+        eprintln!("Parser has {} errors", p.errors.len());
+        for msg in p.errors.iter() {
+            eprintln!("Parser error: {msg}");
+        }
+        panic!()
+    }
+
+    #[test]
+    fn test_let_statement() {
+        struct TestCase<'a> {
+            input: &'a str,
+            expected_identifier: &'a str,
+            expected_value: Expected<'a>,
+        }
+
+        let tests: [TestCase; 3] = [
+            TestCase {
+                input: "let x = 5;",
+                expected_identifier: "x",
+                expected_value: Expected::Int64(5),
+            },
+            TestCase {
+                input: "let y = true",
+                expected_identifier: "y",
+                expected_value: Expected::Bool(true),
+            },
+            TestCase {
+                input: "let foobar = y;",
+                expected_identifier: "foobar",
+                expected_value: Expected::Str("y"),
+            },
+        ];
+
+        for tt in tests.iter() {
+            let lexer = Lexer::new(tt.input);
+            let mut parser = Parser::new(lexer);
+
+            let program = parser.parse_program().expect("Parse program is None");
+            check_parser_error(parser);
+            assert_eq!(
+                program.statements.len(),
+                1,
+                "program.statements does not contain 1 statements. got {}",
+                program.statements.len()
+            );
+
+            let stmt = &program.statements[0];
+            let_test_helper(stmt.as_ref(), tt.expected_identifier);
+
+            let val = stmt
+                .as_any()
+                .downcast_ref::<ast::LetStatement>()
+                .expect("No let statement found.");
+            literal_expression_helper(val.value.as_ref().unwrap().as_ref(), tt.expected_value);
+        }
+    }
+
+    #[test]
+    fn test_return_statement() {
+        let input = "
+        return 5;
+        return 10;
+        return 993322;
+        ";
+
+        let lexer = Lexer::new(input);
+        let mut parser = Parser::new(lexer);
+
+        let program = parser.parse_program().expect("Parse program is None");
+        check_parser_error(parser);
+        assert_eq!(
+            program.statements.len(),
+            3,
+            "program.statements does not contain 3 statements. got={}",
+            program.statements.len()
+        );
+
+        for stmt in program.statements.iter() {
+            let return_statement = stmt.as_any().downcast_ref::<ast::ReturnStatement>();
+            if return_statement.is_none() {
+                eprintln!("stmt not *ast.returnStatement.");
+                continue;
+            }
+
+            if let Some(statement) = return_statement {
+                assert_eq!(
+                    statement.token_literal(),
+                    "return",
+                    "returnStmt.TokenLiteral not 'return', got {}",
+                    statement.token_literal()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_identifier_expression() {
+        let input = "foobar;";
+
+        let l = Lexer::new(input);
+        let mut p = Parser::new(l);
+        let program = p.parse_program().expect("Program is none");
+        check_parser_error(p);
+
+        assert_eq!(
+            program.statements.len(),
+            1,
+            "program has not enough statements. got {}",
+            program.statements.len()
+        );
+
+        let stmt = program.statements[0]
+            .as_any()
+            .downcast_ref::<ast::ExpressionStatement>()
+            .expect("program.Statements[0] is not ast.ExpressionStatement.");
+
+        literal_expression_helper(
+            stmt.expression.as_ref().unwrap().as_ref(),
+            Expected::Str("foobar"),
+        );
+    }
+
+    #[test]
+    fn test_integer_literal_expression() {
+        let input = "5;";
+
+        let l = Lexer::new(input.into());
+        let mut p = Parser::new(l);
+        let program = p.parse_program().expect("Program is none");
+        check_parser_error(p);
+
+        assert_eq!(
+            program.statements.len(),
+            1,
+            "program has not enough statements. got {}",
+            program.statements.len()
+        );
+
+        let stmt = program.statements[0]
+            .as_any()
+            .downcast_ref::<ast::ExpressionStatement>()
+            .expect("program.Statements[0] is not ast.ExpressionStatement.");
+
+        literal_expression_helper(
+            stmt.expression.as_ref().unwrap().as_ref(),
+            Expected::Int64(5),
+        );
+    }
+
+    #[test]
+    fn test_boolean_expression() {
+        let input = "true;";
+
+        let l = Lexer::new(input.into());
+        let mut p = Parser::new(l);
+        let program = p.parse_program().expect("Program is none");
+        check_parser_error(p);
+
+        assert_eq!(
+            program.statements.len(),
+            1,
+            "program has not enough statements. got {}",
+            program.statements.len()
+        );
+
+        let stmt = program.statements[0]
+            .as_any()
+            .downcast_ref::<ast::ExpressionStatement>()
+            .expect("program.Statements[0] is not ast.ExpressionStatement.");
+
+        literal_expression_helper(
+            stmt.expression.as_ref().unwrap().as_ref(),
+            Expected::Bool(true),
+        );
+    }
+
+    #[test]
+    fn test_prefix_expression() {
+        struct TestCase<'a> {
+            input: &'a str,
+            operator: &'a str,
+            integer_value: i64,
+        }
+
+        let prefix_tests: [TestCase; 2] = [
+            TestCase {
+                input: "!5;",
+                operator: "!",
+                integer_value: 5,
+            },
+            TestCase {
+                input: "-15;",
+                operator: "-",
+                integer_value: 15,
+            },
+        ];
+
+        for tt in prefix_tests.iter() {
+            let l = Lexer::new(tt.input);
+            let mut p = Parser::new(l);
+            let program = p.parse_program().expect("Program is none");
+            check_parser_error(p);
+
+            assert_eq!(
+                program.statements.len(),
+                1,
+                "program has not enough statements. got {}",
+                program.statements.len()
+            );
+
+            let stmt = program.statements[0]
+                .as_any()
+                .downcast_ref::<ast::ExpressionStatement>()
+                .expect("program.Statements[0] is not ast.ExpressionStatement.");
+
+            let exp = stmt
+                .expression
+                .as_ref()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<ast::PrefixExpression>()
+                .expect("stmt is not ast.PrefixExpression.");
+
+            assert_eq!(
+                exp.operator.to_string(),
+                tt.operator,
+                "exp.Operator is not '{}'. got {}",
+                tt.operator,
+                exp.operator
+            );
+            integer_literal_helper(
+                exp.right.as_ref().expect("Right is None").as_ref(),
+                tt.integer_value,
+            )
+        }
+    }
+
+    #[test]
+    fn test_parsing_infix_expression() {
+        struct TestCase<'a> {
+            input: &'a str,
+            left_value: i64,
+            operator: &'a str,
+            right_value: i64,
+        }
+
+        let infix_tests: [TestCase; 8] = [
+            TestCase {
+                input: "5 + 5;",
+                left_value: 5,
+                operator: "+",
+                right_value: 5,
+            },
+            TestCase {
+                input: "5 - 5;",
+                left_value: 5,
+                operator: "-",
+                right_value: 5,
+            },
+            TestCase {
+                input: "5 * 5;",
+                left_value: 5,
+                operator: "*",
+                right_value: 5,
+            },
+            TestCase {
+                input: "5 / 5;",
+                left_value: 5,
+                operator: "/",
+                right_value: 5,
+            },
+            TestCase {
+                input: "5 > 5;",
+                left_value: 5,
+                operator: ">",
+                right_value: 5,
+            },
+            TestCase {
+                input: "5 < 5;",
+                left_value: 5,
+                operator: "<",
+                right_value: 5,
+            },
+            TestCase {
+                input: "5 == 5;",
+                left_value: 5,
+                operator: "==",
+                right_value: 5,
+            },
+            TestCase {
+                input: "5 != 5;",
+                left_value: 5,
+                operator: "!=",
+                right_value: 5,
+            },
+        ];
+
+        for tt in infix_tests.iter() {
+            let l = Lexer::new(tt.input);
+            let mut p = Parser::new(l);
+
+            let program = p.parse_program().expect("Program is None");
+            check_parser_error(p);
+
+            assert_eq!(
+                program.statements.len(),
+                1,
+                "program.Statements does not contain {} statements. got {}",
+                1,
+                program.statements.len()
+            );
+
+            let stmt = program.statements[0]
+                .as_any()
+                .downcast_ref::<ast::ExpressionStatement>()
+                .expect("program.Statements[0] is not ast.ExpressionStatement.");
+
+            infix_expression_helper(
+                &stmt.expression.as_ref().expect("stmt.expression is None"),
+                Expected::Int64(tt.left_value),
+                tt.operator,
+                Expected::Int64(tt.right_value),
+            );
+        }
+    }
+
+    #[test]
+    fn test_operator_precedence_parsing() {
+        struct TestCase<'a> {
+            input: &'a str,
+            expected: &'a str,
+        }
+
+        let tests: [TestCase; 25] = [
+            TestCase {
+                input: "-a * b",
+                expected: "((-a) * b)",
+            },
+            TestCase {
+                input: "!-a",
+                expected: "(!(-a))",
+            },
+            TestCase {
+                input: "a + b + c",
+                expected: "((a + b) + c)",
+            },
+            TestCase {
+                input: "a + b - c",
+                expected: "((a + b) - c)",
+            },
+            TestCase {
+                input: "a * b * c",
+                expected: "((a * b) * c)",
+            },
+            TestCase {
+                input: "a * b / c",
+                expected: "((a * b) / c)",
+            },
+            TestCase {
+                input: "a + b / c",
+                expected: "(a + (b / c))",
+            },
+            TestCase {
+                input: "a + b * c + d / e - f",
+                expected: "(((a + (b * c)) + (d / e)) - f)",
+            },
+            TestCase {
+                input: "3 + 4; -5 * 5",
+                expected: "(3 + 4)((-5) * 5)",
+            },
+            TestCase {
+                input: "5 > 4 == 3 < 4",
+                expected: "((5 > 4) == (3 < 4))",
+            },
+            TestCase {
+                input: "5 < 4 != 3 > 4",
+                expected: "((5 < 4) != (3 > 4))",
+            },
+            TestCase {
+                input: "3 + 4 * 5 == 3 * 1 + 4 * 5",
+                expected: "((3 + (4 * 5)) == ((3 * 1) + (4 * 5)))",
+            },
+            TestCase {
+                input: "3 + 4 * 5 == 3 * 1 + 4 * 5",
+                expected: "((3 + (4 * 5)) == ((3 * 1) + (4 * 5)))",
+            },
+            TestCase {
+                input: "true",
+                expected: "true",
+            },
+            TestCase {
+                input: "false",
+                expected: "false",
+            },
+            TestCase {
+                input: "3 > 5 == false",
+                expected: "((3 > 5) == false)",
+            },
+            TestCase {
+                input: "3 < 5 == true",
+                expected: "((3 < 5) == true)",
+            },
+            TestCase {
+                input: "1 + (2 + 3) + 4",
+                expected: "((1 + (2 + 3)) + 4)",
+            },
+            TestCase {
+                input: "(5 + 5) * 2",
+                expected: "((5 + 5) * 2)",
+            },
+            TestCase {
+                input: "2 / (5 + 5)",
+                expected: "(2 / (5 + 5))",
+            },
+            TestCase {
+                input: "-(5 + 5)",
+                expected: "(-(5 + 5))",
+            },
+            TestCase {
+                input: "!(true == true)",
+                expected: "(!(true == true))",
+            },
+            TestCase {
+                input: "a + add(b * c) + d",
+                expected: "((a + add((b * c))) + d)",
+            },
+            TestCase {
+                input: "add(a, b, 1, 2 * 3, 4 + 5, add(6, 7 * 8))",
+                expected: "add(a, b, 1, (2 * 3), (4 + 5), add(6, (7 * 8)))",
+            },
+            TestCase {
+                input: "add(a + b + c * d / f + g)",
+                expected: "add((((a + b) + ((c * d) / f)) + g))",
+            },
+        ];
+
+        for tt in tests.iter() {
+            let l = Lexer::new(tt.input);
+            let mut p = Parser::new(l);
+
+            let program = p.parse_program().expect("Program is None");
+            check_parser_error(p);
+
+            let actual = program.string();
+            assert_eq!(
+                actual, tt.expected,
+                "expected {}, got {}",
+                tt.expected, actual
+            )
+        }
+    }
+
+    #[test]
+    fn test_if_expression() {
+        let input = "if (x < y) { x }";
+
+        let l = Lexer::new(input);
+        let mut p = Parser::new(l);
+
+        let program = p.parse_program().expect("Program is None");
+        check_parser_error(p);
+
+        assert_eq!(
+            program.statements.len(),
+            1,
+            "program.Statements does not contain {} statements. got {}",
+            1,
+            program.statements.len()
+        );
+
+        let stmt = program.statements[0]
+            .as_any()
+            .downcast_ref::<ast::ExpressionStatement>()
+            .expect("program.Statements[0] is not ast.ExpressionStatement.");
+
+        let exp = stmt
+            .expression
+            .as_ref()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<ast::IfExpression>()
+            .expect("program.Statements[0] is not ast.ExpressionStatement.");
+
+        infix_expression_helper(&exp.condition, Expected::Str("x"), "<", Expected::Str("y"));
+
+        let consequences = &exp.consequence.as_ref().unwrap().statements;
+        assert_eq!(
+            consequences.len(),
+            1,
+            "consequence is not 1 statements. got {}",
+            consequences.len()
+        );
+
+        let consequence = consequences[0]
+            .as_any()
+            .downcast_ref::<ast::ExpressionStatement>()
+            .expect("Statements[0] is not ast.ExpressionStatement");
+
+        identifier_helper(consequence.expression.as_ref().unwrap().as_ref(), "x");
+
+        assert!(exp.alternative.is_none());
+    }
+
+    #[test]
+    fn test_if_else_expression() {
+        let input = "if (x < y) { x } else { y }";
+
+        let l = Lexer::new(input);
+        let mut p = Parser::new(l);
+
+        let program = p.parse_program().expect("Program is None");
+        check_parser_error(p);
+
+        assert_eq!(
+            program.statements.len(),
+            1,
+            "program.Statements does not contain {} statements. got {}",
+            1,
+            program.statements.len()
+        );
+
+        let stmt = program.statements[0]
+            .as_any()
+            .downcast_ref::<ast::ExpressionStatement>()
+            .expect("program.Statements[0] is not ast.ExpressionStatement.");
+
+        let exp = stmt
+            .expression
+            .as_ref()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<ast::IfExpression>()
+            .expect("program.Statements[0] is not ast.IfExpression.");
+
+        infix_expression_helper(&exp.condition, Expected::Str("x"), "<", Expected::Str("y"));
+
+        let consequences = &exp.consequence.as_ref().unwrap().statements;
+        assert_eq!(
+            consequences.len(),
+            1,
+            "consequence is not 1 statements. got {}",
+            consequences.len()
+        );
+
+        let consequence = consequences[0]
+            .as_any()
+            .downcast_ref::<ast::ExpressionStatement>()
+            .expect("Statements[0] is not ast.ExpressionStatement");
+
+        identifier_helper(consequence.expression.as_ref().unwrap().as_ref(), "x");
+
+        assert!(exp.alternative.is_some());
+
+        if let Some(alt) = &exp.alternative {
+            assert_eq!(
+                alt.statements.len(),
+                1,
+                "consequence is not 1 statements. got {}",
+                alt.statements.len()
+            );
+
+            let consequence = alt.statements[0]
+                .as_any()
+                .downcast_ref::<ast::ExpressionStatement>()
+                .expect("Statements[0] is not ast.ExpressionStatement");
+
+            identifier_helper(consequence.expression.as_ref().unwrap().as_ref(), "y");
+        }
+    }
+
+    #[test]
+    fn test_function_literal_parsing() {
+        let input = "fn(x, y) { x + y; }";
+
+        let l = Lexer::new(input);
+        let mut p = Parser::new(l);
+
+        let program = p.parse_program().expect("Program is None");
+        check_parser_error(p);
+
+        assert_eq!(
+            program.statements.len(),
+            1,
+            "program.Statements does not contain 1 statements. got {}",
+            program.statements.len()
+        );
+
+        let stmt = program.statements[0]
+            .as_any()
+            .downcast_ref::<ast::ExpressionStatement>()
+            .expect("program.Statements[0] is not ast.ExpressionStatement.");
+
+        let function = stmt
+            .expression
+            .as_ref()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<ast::FunctionLiteral>()
+            .expect("program.Statements[0] is not ast.FunctionLiteral.");
+
+        assert_eq!(
+            function.parameters.len(),
+            2,
+            "function literal parameters wrong. want 2, got {}",
+            function.parameters.len()
+        );
+
+        literal_expression_helper(&function.parameters[0], Expected::Str("x"));
+        literal_expression_helper(&function.parameters[1], Expected::Str("y"));
+
+        let body = function.body.as_ref().expect("Body is empty");
+
+        assert_eq!(
+            body.statements.len(),
+            1,
+            "body.Statements does not contain 1 statements. got {}",
+            body.statements.len()
+        );
+
+        let body_stmt = body.statements[0]
+            .as_any()
+            .downcast_ref::<ast::ExpressionStatement>()
+            .expect("function body stmt is not ast.ExpressionStatement");
+
+        infix_expression_helper(
+            body_stmt.expression.as_ref().unwrap(),
+            Expected::Str("x"),
+            "+",
+            Expected::Str("y"),
+        );
+    }
+
+    #[test]
+    fn test_function_parameter_parsing() {
+        struct TestCase<'a> {
+            input: &'a str,
+            expected_params: Vec<&'a str>,
+        }
+
+        let test: [TestCase; 3] = [
+            TestCase {
+                input: "fn() {};",
+                expected_params: vec![],
+            },
+            TestCase {
+                input: "fn(x) {};",
+                expected_params: vec!["x"],
+            },
+            TestCase {
+                input: "fn(x, y, z) {};",
+                expected_params: vec!["x", "y", "z"],
+            },
+        ];
+
+        for tt in test.iter() {
+            let l = Lexer::new(tt.input);
+            let mut p = Parser::new(l);
+
+            let program = p.parse_program().expect("Program is None");
+            check_parser_error(p);
+
+            let stmt = program.statements[0]
+                .as_any()
+                .downcast_ref::<ast::ExpressionStatement>()
+                .expect("program.Statements[0] is not ast.ExpressionStatement.");
+
+            let function = stmt
+                .expression
+                .as_ref()
+                .unwrap()
+                .as_any()
+                .downcast_ref::<ast::FunctionLiteral>()
+                .expect("program.Statements[0] is not ast.FunctionLiteral.");
+
+            assert_eq!(
+                function.parameters.len(),
+                tt.expected_params.len(),
+                "length parameters wrong. want {}, got {}",
+                tt.expected_params.len(),
+                function.parameters.len()
+            );
+
+            for (i, ident) in tt.expected_params.iter().enumerate() {
+                literal_expression_helper(&function.parameters[i], Expected::Str(ident));
+            }
+        }
+    }
+
+    #[test]
+    fn test_call_expression_parsing() {
+        let input = "add(1, 2 * 3, 4 + 5);";
+
+        let l = Lexer::new(input);
+        let mut p = Parser::new(l);
+
+        let program = p.parse_program().expect("Program is None");
+        check_parser_error(p);
+
+        assert_eq!(
+            program.statements.len(),
+            1,
+            "program.Statements does not contain 1 statements. got {}",
+            program.statements.len()
+        );
+
+        let stmt = program.statements[0]
+            .as_any()
+            .downcast_ref::<ast::ExpressionStatement>()
+            .expect("program.Statements[0] is not ast.ExpressionStatement.");
+
+        let exp = stmt
+            .expression
+            .as_ref()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<ast::CallExpression>()
+            .expect("stmt.Expression is not ast.CallExpression.");
+
+        identifier_helper(exp.function.as_ref(), "add");
+
+        assert_eq!(
+            exp.arguments.len(),
+            3,
+            "wrong length of arguments. got {}",
+            exp.arguments.len()
+        );
+
+        literal_expression_helper(exp.arguments[0].as_ref(), Expected::Int64(1));
+        infix_expression_helper(
+            &exp.arguments[1],
+            Expected::Int64(2),
+            "*",
+            Expected::Int64(3),
+        );
+        infix_expression_helper(
+            &exp.arguments[2],
+            Expected::Int64(4),
+            "+",
+            Expected::Int64(5),
+        );
+    }
+}

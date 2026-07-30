@@ -1,6 +1,6 @@
 use std::io::{Write, stdin, stdout};
 
-use crate::{lexer::Lexer, token::TokenType};
+use crate::{ast::Node, lexer::Lexer, parser::Parser};
 
 pub fn start() {
     loop {
@@ -12,11 +12,15 @@ pub fn start() {
 
         let line = input.trim();
 
-        let mut l = Lexer::new(line.to_string());
-        let mut token = l.next_token();
-        while token.token_type != TokenType::EOF {
-            println!("{token}");
-            token = l.next_token();
+        let l = Lexer::new(line);
+        let mut p = Parser::new(l);
+
+        let program = p.parse_program().expect("Program is None");
+        if !p.errors.is_empty() {
+            println!("Errors:");
+            println!("\t{}", p.errors.join(", "))
         }
+
+        println!("{}", program.string())
     }
 }
