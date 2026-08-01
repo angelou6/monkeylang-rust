@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use crate::token::{Token, TokenType};
+use crate::lexer::token::{Token, TokenType};
 
 static NULL_BYTE: char = '\0';
 
@@ -119,7 +119,7 @@ impl<'a> Lexer<'a> {
 // This is why tests should be in their own files...
 #[cfg(test)]
 mod tests {
-    use crate::token::TokenType;
+    use crate::lexer::token::TokenType;
 
     use super::*;
     #[test]

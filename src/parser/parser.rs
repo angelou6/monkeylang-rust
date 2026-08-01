@@ -1,14 +1,15 @@
 use std::{collections::HashMap, sync::LazyLock, vec};
 
 use crate::{
-    ast::{self, Expression},
-    lexer,
-    token::{Token, TokenType},
+    lexer::{
+        lexer::Lexer,
+        token::{Token, TokenType},
+    },
+    parser::ast::{self, Expression, Statement},
 };
 
-type PrefixParseFn<'src> = fn(&mut Parser<'src>) -> Option<Box<dyn ast::Expression>>;
-type InfixParseFn<'src> =
-    fn(&mut Parser<'src>, Box<dyn ast::Expression>) -> Box<dyn ast::Expression>;
+type PrefixParseFn<'src> = fn(&mut Parser<'src>) -> Option<Expression>;
+type InfixParseFn<'src> = fn(&mut Parser<'src>, Expression) -> Expression;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Precedence {
@@ -36,7 +37,7 @@ static PRECEDENCES: LazyLock<HashMap<TokenType, Precedence>> = LazyLock::new(|| 
 });
 
 pub struct Parser<'a> {
-    lexer: lexer::Lexer<'a>,
+    lexer: Lexer<'a>,
     pub errors: Vec<String>,
 
     cur_token: Token,
@@ -47,7 +48,7 @@ pub struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    pub fn new(l: lexer::Lexer<'a>) -> Self {
+    pub fn new(l: Lexer<'a>) -> Self {
         let mut p = Self {
             lexer: l,
             errors: vec![],
@@ -133,29 +134,26 @@ impl<'a> Parser<'a> {
         false
     }
 
-    fn parse_prefix_expression(&mut self) -> Option<Box<dyn ast::Expression>> {
+    fn parse_prefix_expression(&mut self) -> Option<ast::Expression> {
         let tok = self.cur_token.clone();
         self.next_token();
 
-        Some(Box::new(ast::PrefixExpression {
+        Some(Expression::Prefix(ast::PrefixExpression {
             token: tok.clone(),
             operator: tok.literal,
-            right: self.parse_expression(Precedence::Prefix),
+            right: Box::new(self.parse_expression(Precedence::Prefix)),
         }))
     }
 
-    fn parse_call_expression(
-        &mut self,
-        function: Box<dyn ast::Expression>,
-    ) -> Box<dyn ast::Expression> {
-        Box::new(ast::CallExpression {
+    fn parse_call_expression(&mut self, function: ast::Expression) -> Expression {
+        Expression::Call(ast::CallExpression {
             token: self.cur_token.clone(),
-            function: function,
+            function: Box::new(function),
             arguments: self.parse_call_arguments(),
         })
     }
 
-    fn parse_call_arguments(&mut self) -> Vec<Box<dyn ast::Expression>> {
+    fn parse_call_arguments(&mut self) -> Vec<ast::Expression> {
         let mut args = vec![];
         if self.peek_token_is(&TokenType::Rparen) {
             self.next_token();
@@ -178,30 +176,27 @@ impl<'a> Parser<'a> {
         args
     }
 
-    fn parse_infix_expression(
-        &mut self,
-        left: Box<dyn ast::Expression>,
-    ) -> Box<dyn ast::Expression> {
+    fn parse_infix_expression(&mut self, left: Expression) -> Expression {
         let tok = self.cur_token.clone();
         let precedence = self.current_precedence();
         self.next_token();
 
-        Box::new(ast::InfixExpression {
+        Expression::Infix(ast::InfixExpression {
             token: tok.clone(),
             operator: tok.literal,
-            left: left,
-            right: self.parse_expression(precedence).unwrap(),
+            left: Box::new(left),
+            right: Box::new(self.parse_expression(precedence).unwrap()),
         })
     }
 
-    fn parse_identifier(&mut self) -> Option<Box<dyn ast::Expression>> {
-        Some(Box::new(ast::Identifier {
+    fn parse_identifier(&mut self) -> Option<Expression> {
+        Some(Expression::Identifier(ast::Identifier {
             token: self.cur_token.clone(),
             value: self.cur_token.literal.clone(),
         }))
     }
 
-    fn parse_let_statement(&mut self) -> Option<ast::LetStatement> {
+    fn parse_let_statement(&mut self) -> Option<Statement> {
         let token = self.cur_token.clone();
 
         if !self.expect_peek(TokenType::Ident) {
@@ -226,21 +221,21 @@ impl<'a> Parser<'a> {
             self.next_token();
         }
 
-        Some(ast::LetStatement {
+        Some(Statement::Let(ast::LetStatement {
             token: token,
             name: name,
             value: value,
-        })
+        }))
     }
 
-    fn parse_boolean(&mut self) -> Option<Box<dyn Expression>> {
-        Some(Box::new(ast::Boolean {
+    fn parse_boolean(&mut self) -> Option<Expression> {
+        Some(Expression::Boolean(ast::Boolean {
             token: self.cur_token.clone(),
             value: self.current_token_is(TokenType::True),
         }))
     }
 
-    fn parse_grouped_expression(&mut self) -> Option<Box<dyn Expression>> {
+    fn parse_grouped_expression(&mut self) -> Option<Expression> {
         self.next_token();
         let exp = self.parse_expression(Precedence::Lowest);
 
@@ -270,7 +265,7 @@ impl<'a> Parser<'a> {
         block
     }
 
-    fn parse_if_expression(&mut self) -> Option<Box<dyn Expression>> {
+    fn parse_if_expression(&mut self) -> Option<Expression> {
         let tok = self.cur_token.clone();
 
         if !self.expect_peek(TokenType::Lparen) {
@@ -299,9 +294,9 @@ impl<'a> Parser<'a> {
             }
         }
 
-        Some(Box::new(ast::IfExpression {
+        Some(Expression::If(ast::IfExpression {
             token: tok,
-            condition: condition.unwrap(),
+            condition: Box::new(condition.unwrap()),
             consequence: Some(consequence),
             alternative: alternative,
         }))
@@ -338,7 +333,7 @@ impl<'a> Parser<'a> {
         identifiers
     }
 
-    fn parse_function_literal(&mut self) -> Option<Box<dyn Expression>> {
+    fn parse_function_literal(&mut self) -> Option<Expression> {
         let tok = self.cur_token.clone();
         if !self.expect_peek(TokenType::Lparen) {
             return None;
@@ -349,14 +344,14 @@ impl<'a> Parser<'a> {
             return None;
         }
 
-        Some(Box::new(ast::FunctionLiteral {
+        Some(Expression::FunctionLiteral(ast::FunctionLiteral {
             token: tok,
             parameters: params,
             body: Some(self.parse_block_statement()),
         }))
     }
 
-    fn parse_return_statement(&mut self) -> ast::ReturnStatement {
+    fn parse_return_statement(&mut self) -> Statement {
         let mut stmt = ast::ReturnStatement {
             token: self.cur_token.clone(),
             return_value: None,
@@ -368,7 +363,7 @@ impl<'a> Parser<'a> {
             self.next_token();
         }
 
-        stmt
+        Statement::Return(stmt)
     }
 
     fn no_prefix_parse_fn_error(&mut self, tok: &TokenType) {
@@ -376,7 +371,7 @@ impl<'a> Parser<'a> {
             .push(format!("no prefix parse function for {} found", tok));
     }
 
-    fn parse_expression(&mut self, precedence: Precedence) -> Option<Box<dyn ast::Expression>> {
+    fn parse_expression(&mut self, precedence: Precedence) -> Option<Expression> {
         match self.prefix_parse_fns.get(&self.cur_token.token_type) {
             None => {
                 let tt = self.cur_token.token_type.clone();
@@ -405,9 +400,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_integer_literal(&mut self) -> Option<Box<dyn ast::Expression>> {
+    fn parse_integer_literal(&mut self) -> Option<Expression> {
         match self.cur_token.literal.parse::<i64>() {
-            Ok(value) => Some(Box::new(ast::IntegerLiteral {
+            Ok(value) => Some(Expression::IntegerLiteral(ast::IntegerLiteral {
                 token: self.cur_token.clone(),
                 value: value,
             })),
@@ -421,7 +416,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_expression_statement(&mut self) -> ast::ExpressionStatement {
+    fn parse_expression_statement(&mut self) -> Statement {
         let mut stmt = ast::ExpressionStatement {
             token: self.cur_token.clone(),
             expression: None,
@@ -433,14 +428,14 @@ impl<'a> Parser<'a> {
             self.next_token();
         }
 
-        stmt
+        Statement::Expression(stmt)
     }
 
-    fn parse_statement(&mut self) -> Option<Box<dyn ast::Statement>> {
+    fn parse_statement(&mut self) -> Option<Statement> {
         match self.cur_token.token_type {
-            TokenType::Let => Some(Box::new(self.parse_let_statement()?)),
-            TokenType::Return => Some(Box::new(self.parse_return_statement())),
-            _ => Some(Box::new(self.parse_expression_statement())),
+            TokenType::Let => Some(self.parse_let_statement()?),
+            TokenType::Return => Some(self.parse_return_statement()),
+            _ => Some(self.parse_expression_statement()),
         }
     }
 
@@ -460,41 +455,43 @@ impl<'a> Parser<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{ast::Node, lexer::Lexer};
+    use crate::lexer::lexer::Lexer;
 
     use super::*;
 
     #[derive(Copy, Clone)]
     enum Expected<'a> {
-        Int(i32),
-        Int64(i64),
+        Int(i64),
+        // Int32(i32),
         Str(&'a str),
         Bool(bool),
     }
 
-    fn literal_expression_helper(exp: &dyn ast::Expression, expected: Expected) {
+    fn literal_expression_helper(exp: &Expression, expected: Expected) {
         match expected {
-            Expected::Int(e) => integer_literal_helper(exp, e as i64),
-            Expected::Int64(e) => integer_literal_helper(exp, e),
+            // Expected::Int32(e) => integer_literal_helper(exp, e as i64),
+            Expected::Int(e) => integer_literal_helper(exp, e),
             Expected::Str(e) => identifier_helper(exp, e),
             Expected::Bool(e) => boolean_helper(exp, e),
         }
     }
 
-    fn boolean_helper(exp: &dyn ast::Expression, value: bool) {
-        let ident = exp
-            .as_any()
-            .downcast_ref::<ast::Boolean>()
-            .expect("exp not *ast.Boolean.");
-
-        assert_eq!(
-            ident.value, value,
-            "ident.Value not {}. got {}",
-            value, ident.value
+    fn boolean_helper(exp: &Expression, value: bool) {
+        assert!(
+            matches!(exp, Expression::Boolean(_)),
+            "exp is not Boolean Expression"
         );
+
+        if let Expression::Boolean(ident) = exp {
+            assert_eq!(
+                ident.value, value,
+                "ident.Value not {}. got {}",
+                value, ident.value
+            );
+        }
     }
 
-    fn let_test_helper(s: &dyn ast::Statement, name: &str) {
+    fn let_test_helper(s: &Statement, name: &str) {
         assert_eq!(
             s.token_literal(),
             "let",
@@ -502,91 +499,91 @@ mod tests {
             s.token_literal()
         );
 
-        let let_stmt = s
-            .as_any()
-            .downcast_ref::<ast::LetStatement>()
-            .expect("s not *ast.LetStatement.");
+        assert!(matches!(s, Statement::Let(_)), "s not *ast.LetStatement.");
 
-        assert_eq!(
-            let_stmt.name.value.to_string(),
-            name,
-            "letStmt.Name.Value not '{name}'. got={}",
-            let_stmt.name.value
-        );
+        if let Statement::Let(let_stmt) = s {
+            assert_eq!(
+                let_stmt.name.value.to_string(),
+                name,
+                "letStmt.Name.Value not '{name}'. got={}",
+                let_stmt.name.value
+            );
 
-        assert_eq!(
-            let_stmt.name.token_literal(),
-            name,
-            "s.Name not '{name}'. got={}",
-            let_stmt.name
-        )
+            assert_eq!(
+                let_stmt.name.token_literal(),
+                name,
+                "s.Name not '{name}'. got={}",
+                let_stmt.name
+            );
+        }
     }
 
-    fn integer_literal_helper(il: &dyn ast::Expression, value: i64) {
-        let integ = il
-            .as_any()
-            .downcast_ref::<ast::IntegerLiteral>()
-            .expect("il not *ast.IntegerLiteral.");
+    fn integer_literal_helper(il: &Expression, value: i64) {
+        assert!(
+            matches!(il, Expression::IntegerLiteral(_)),
+            "il not *ast.IntegerLiteral."
+        );
 
-        assert_eq!(
-            integ.value, value,
-            "integ.Value not {}. got {}",
-            value, integ.value
-        );
-        assert_eq!(
-            integ.token_literal(),
-            value.to_string(),
-            "integ.TokenLiteral not {}. got {}",
-            value,
-            integ.value
-        );
+        if let Expression::IntegerLiteral(integ) = il {
+            assert_eq!(
+                integ.value, value,
+                "integ.Value not {}. got {}",
+                value, integ.value
+            );
+            assert_eq!(
+                integ.token_literal(),
+                value.to_string(),
+                "integ.TokenLiteral not {}. got {}",
+                value,
+                integ.value
+            );
+        }
     }
 
-    fn identifier_helper(exp: &dyn ast::Expression, value: &str) {
-        let ident = exp
-            .as_any()
-            .downcast_ref::<ast::Identifier>()
-            .expect("exp not *ast.Identifier.");
-
-        assert_eq!(
-            ident.value.to_string(),
-            value,
-            "ident.Value not {}. got {}",
-            value,
-            ident.value
+    fn identifier_helper(exp: &Expression, value: &str) {
+        assert!(
+            matches!(exp, Expression::Identifier(_)),
+            "exp not *ast.Identifier."
         );
 
-        assert_eq!(
-            ident.token_literal(),
-            value,
-            "ident.TokenLiteral not {}. got {}",
-            value,
-            ident.token_literal()
-        );
+        if let Expression::Identifier(ident) = exp {
+            assert_eq!(
+                ident.value.to_string(),
+                value,
+                "ident.Value not {}. got {}",
+                value,
+                ident.value
+            );
+
+            assert_eq!(
+                ident.token_literal(),
+                value,
+                "ident.TokenLiteral not {}. got {}",
+                value,
+                ident.token_literal()
+            );
+        }
     }
 
-    fn infix_expression_helper(
-        exp: &Box<dyn ast::Expression>,
-        left: Expected,
-        operator: &str,
-        right: Expected,
-    ) {
-        let op_exp = exp
-            .as_any()
-            .downcast_ref::<ast::InfixExpression>()
-            .expect("exp is not ast.InfixExpression.");
-
-        literal_expression_helper(&*op_exp.left, left);
-
-        assert_eq!(
-            op_exp.operator.to_string(),
-            operator,
-            "exp.Operator is not '{}'. got {}",
-            operator,
-            op_exp.operator
+    fn infix_expression_helper(exp: &Expression, left: Expected, operator: &str, right: Expected) {
+        assert!(
+            matches!(exp, Expression::Infix(_)),
+            "exp is not ast.InfixExpression."
         );
 
-        literal_expression_helper(&*op_exp.right, right);
+        if let Expression::Infix(op_exp) = exp {
+            literal_expression_helper(&*op_exp.left, left);
+
+            assert_eq!(
+                op_exp.operator.to_string(),
+                operator,
+                "exp.Operator is not '{}'. got {}",
+                operator,
+                op_exp.operator
+            );
+
+            literal_expression_helper(&*op_exp.right, right);
+        }
     }
 
     fn check_parser_error(p: Parser) {
@@ -613,7 +610,7 @@ mod tests {
             TestCase {
                 input: "let x = 5;",
                 expected_identifier: "x",
-                expected_value: Expected::Int64(5),
+                expected_value: Expected::Int(5),
             },
             TestCase {
                 input: "let y = true",
@@ -641,13 +638,16 @@ mod tests {
             );
 
             let stmt = &program.statements[0];
-            let_test_helper(stmt.as_ref(), tt.expected_identifier);
+            let_test_helper(stmt, tt.expected_identifier);
 
-            let val = stmt
-                .as_any()
-                .downcast_ref::<ast::LetStatement>()
-                .expect("No let statement found.");
-            literal_expression_helper(val.value.as_ref().unwrap().as_ref(), tt.expected_value);
+            assert!(
+                matches!(stmt, Statement::Let(_)),
+                "exp is not ast.InfixExpression."
+            );
+
+            if let Statement::Let(val) = stmt {
+                literal_expression_helper(val.value.as_ref().unwrap(), tt.expected_value);
+            }
         }
     }
 
@@ -672,13 +672,12 @@ mod tests {
         );
 
         for stmt in program.statements.iter() {
-            let return_statement = stmt.as_any().downcast_ref::<ast::ReturnStatement>();
-            if return_statement.is_none() {
+            if matches!(stmt, Statement::Return(_)) {
                 eprintln!("stmt not *ast.returnStatement.");
                 continue;
             }
 
-            if let Some(statement) = return_statement {
+            if let Statement::Return(statement) = stmt {
                 assert_eq!(
                     statement.token_literal(),
                     "return",
@@ -705,15 +704,14 @@ mod tests {
             program.statements.len()
         );
 
-        let stmt = program.statements[0]
-            .as_any()
-            .downcast_ref::<ast::ExpressionStatement>()
-            .expect("program.Statements[0] is not ast.ExpressionStatement.");
-
-        literal_expression_helper(
-            stmt.expression.as_ref().unwrap().as_ref(),
-            Expected::Str("foobar"),
+        assert!(
+            matches!(program.statements[0], Statement::Expression(_)),
+            "program.Statements[0] is not ast.ExpressionStatement."
         );
+
+        if let Statement::Expression(stmt) = &program.statements[0] {
+            literal_expression_helper(stmt.expression.as_ref().unwrap(), Expected::Str("foobar"));
+        }
     }
 
     #[test]
@@ -732,15 +730,14 @@ mod tests {
             program.statements.len()
         );
 
-        let stmt = program.statements[0]
-            .as_any()
-            .downcast_ref::<ast::ExpressionStatement>()
-            .expect("program.Statements[0] is not ast.ExpressionStatement.");
-
-        literal_expression_helper(
-            stmt.expression.as_ref().unwrap().as_ref(),
-            Expected::Int64(5),
+        assert!(
+            matches!(program.statements[0], Statement::Expression(_)),
+            "program.Statements[0] is not ast.ExpressionStatement."
         );
+
+        if let Statement::Expression(stmt) = &program.statements[0] {
+            literal_expression_helper(stmt.expression.as_ref().unwrap(), Expected::Int(5));
+        }
     }
 
     #[test]
@@ -759,15 +756,14 @@ mod tests {
             program.statements.len()
         );
 
-        let stmt = program.statements[0]
-            .as_any()
-            .downcast_ref::<ast::ExpressionStatement>()
-            .expect("program.Statements[0] is not ast.ExpressionStatement.");
-
-        literal_expression_helper(
-            stmt.expression.as_ref().unwrap().as_ref(),
-            Expected::Bool(true),
+        assert!(
+            matches!(program.statements[0], Statement::Expression(_)),
+            "program.Statements[0] is not ast.ExpressionStatement."
         );
+
+        if let Statement::Expression(stmt) = &program.statements[0] {
+            literal_expression_helper(stmt.expression.as_ref().unwrap(), Expected::Bool(true));
+        }
     }
 
     #[test]
@@ -804,30 +800,36 @@ mod tests {
                 program.statements.len()
             );
 
-            let stmt = program.statements[0]
-                .as_any()
-                .downcast_ref::<ast::ExpressionStatement>()
-                .expect("program.Statements[0] is not ast.ExpressionStatement.");
-
-            let exp = stmt
-                .expression
-                .as_ref()
-                .unwrap()
-                .as_any()
-                .downcast_ref::<ast::PrefixExpression>()
-                .expect("stmt is not ast.PrefixExpression.");
-
-            assert_eq!(
-                exp.operator.to_string(),
-                tt.operator,
-                "exp.Operator is not '{}'. got {}",
-                tt.operator,
-                exp.operator
+            assert!(
+                matches!(program.statements[0], Statement::Expression(_)),
+                "program.Statements[0] is not ast.ExpressionStatement."
             );
-            integer_literal_helper(
-                exp.right.as_ref().expect("Right is None").as_ref(),
-                tt.integer_value,
-            )
+
+            if let Statement::Expression(stmt) = &program.statements[0] {
+                assert!(stmt.expression.is_some(), "Expression is None");
+
+                if let Some(expression) = &stmt.expression {
+                    assert!(
+                        matches!(expression, Expression::Prefix(_)),
+                        "program.Statements[0] is not ast.ExpressionStatement."
+                    );
+
+                    if let Expression::Prefix(exp) = expression {
+                        assert_eq!(
+                            exp.operator.to_string(),
+                            tt.operator,
+                            "exp.Operator is not '{}'. got {}",
+                            tt.operator,
+                            exp.operator
+                        );
+
+                        assert!(exp.right.is_some(), "Expression Right is None");
+                        if let Some(e) = &*exp.right {
+                            integer_literal_helper(&e, tt.integer_value)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -906,17 +908,19 @@ mod tests {
                 program.statements.len()
             );
 
-            let stmt = program.statements[0]
-                .as_any()
-                .downcast_ref::<ast::ExpressionStatement>()
-                .expect("program.Statements[0] is not ast.ExpressionStatement.");
-
-            infix_expression_helper(
-                &stmt.expression.as_ref().expect("stmt.expression is None"),
-                Expected::Int64(tt.left_value),
-                tt.operator,
-                Expected::Int64(tt.right_value),
+            assert!(
+                matches!(program.statements[0], Statement::Expression(_)),
+                "program.Statements[0] is not ast.ExpressionStatement."
             );
+
+            if let Statement::Expression(stmt) = &program.statements[0] {
+                infix_expression_helper(
+                    &stmt.expression.as_ref().expect("stmt.expression is None"),
+                    Expected::Int(tt.left_value),
+                    tt.operator,
+                    Expected::Int(tt.right_value),
+                );
+            }
         }
     }
 
@@ -1064,37 +1068,48 @@ mod tests {
             program.statements.len()
         );
 
-        let stmt = program.statements[0]
-            .as_any()
-            .downcast_ref::<ast::ExpressionStatement>()
-            .expect("program.Statements[0] is not ast.ExpressionStatement.");
-
-        let exp = stmt
-            .expression
-            .as_ref()
-            .unwrap()
-            .as_any()
-            .downcast_ref::<ast::IfExpression>()
-            .expect("program.Statements[0] is not ast.ExpressionStatement.");
-
-        infix_expression_helper(&exp.condition, Expected::Str("x"), "<", Expected::Str("y"));
-
-        let consequences = &exp.consequence.as_ref().unwrap().statements;
-        assert_eq!(
-            consequences.len(),
-            1,
-            "consequence is not 1 statements. got {}",
-            consequences.len()
+        assert!(
+            matches!(program.statements[0], Statement::Expression(_)),
+            "program.Statements[0] is not ast.ExpressionStatement."
         );
 
-        let consequence = consequences[0]
-            .as_any()
-            .downcast_ref::<ast::ExpressionStatement>()
-            .expect("Statements[0] is not ast.ExpressionStatement");
+        if let Statement::Expression(stmt) = &program.statements[0] {
+            assert!(stmt.expression.is_some(), "Expression is None");
+            if let Some(statement) = &stmt.expression {
+                assert!(
+                    matches!(statement, Expression::If(_)),
+                    "program.Statements[0] is not ifExpression."
+                );
 
-        identifier_helper(consequence.expression.as_ref().unwrap().as_ref(), "x");
+                if let Expression::If(exp) = statement {
+                    infix_expression_helper(
+                        &exp.condition,
+                        Expected::Str("x"),
+                        "<",
+                        Expected::Str("y"),
+                    );
 
-        assert!(exp.alternative.is_none());
+                    let consequences = &exp.consequence.as_ref().unwrap().statements;
+                    assert_eq!(
+                        consequences.len(),
+                        1,
+                        "consequence is not 1 statements. got {}",
+                        consequences.len()
+                    );
+
+                    assert!(
+                        matches!(consequences[0], Statement::Expression(_)),
+                        "Statements[0] is not ast.ExpressionStatement"
+                    );
+
+                    if let Statement::Expression(consequence) = &consequences[0] {
+                        identifier_helper(consequence.expression.as_ref().unwrap(), "x");
+                    }
+
+                    assert!(exp.alternative.is_none());
+                }
+            }
+        }
     }
 
     #[test]
@@ -1110,57 +1125,75 @@ mod tests {
         assert_eq!(
             program.statements.len(),
             1,
-            "program.Statements does not contain {} statements. got {}",
-            1,
+            "program.Statements does not contain 1 statement. got {}",
             program.statements.len()
         );
 
-        let stmt = program.statements[0]
-            .as_any()
-            .downcast_ref::<ast::ExpressionStatement>()
-            .expect("program.Statements[0] is not ast.ExpressionStatement.");
-
-        let exp = stmt
-            .expression
-            .as_ref()
-            .unwrap()
-            .as_any()
-            .downcast_ref::<ast::IfExpression>()
-            .expect("program.Statements[0] is not ast.IfExpression.");
-
-        infix_expression_helper(&exp.condition, Expected::Str("x"), "<", Expected::Str("y"));
-
-        let consequences = &exp.consequence.as_ref().unwrap().statements;
-        assert_eq!(
-            consequences.len(),
-            1,
-            "consequence is not 1 statements. got {}",
-            consequences.len()
+        assert!(
+            matches!(program.statements[0], Statement::Expression(_)),
+            "program.Statements[0] is not ast.ExpressionStatement.."
         );
 
-        let consequence = consequences[0]
-            .as_any()
-            .downcast_ref::<ast::ExpressionStatement>()
-            .expect("Statements[0] is not ast.ExpressionStatement");
+        if let Statement::Expression(stmt) = &program.statements[0] {
+            match &stmt.expression {
+                Some(exp) => {
+                    assert!(
+                        matches!(exp, Expression::If(_)),
+                        "stmt.expression is not Expression::If"
+                    );
+                    if let Expression::If(exp) = exp {
+                        infix_expression_helper(
+                            &exp.condition,
+                            Expected::Str("x"),
+                            "<",
+                            Expected::Str("y"),
+                        );
 
-        identifier_helper(consequence.expression.as_ref().unwrap().as_ref(), "x");
+                        let consequences = &exp.consequence.as_ref().unwrap().statements;
+                        assert_eq!(
+                            consequences.len(),
+                            1,
+                            "consequence is not 1 statements. got {}",
+                            consequences.len()
+                        );
 
-        assert!(exp.alternative.is_some());
+                        assert!(
+                            matches!(consequences[0], Statement::Expression(_)),
+                            "Statements[0] is not ast.ExpressionStatement.."
+                        );
 
-        if let Some(alt) = &exp.alternative {
-            assert_eq!(
-                alt.statements.len(),
-                1,
-                "consequence is not 1 statements. got {}",
-                alt.statements.len()
-            );
+                        if let Statement::Expression(consequence) = &consequences[0] {
+                            identifier_helper(consequence.expression.as_ref().unwrap(), "x");
 
-            let consequence = alt.statements[0]
-                .as_any()
-                .downcast_ref::<ast::ExpressionStatement>()
-                .expect("Statements[0] is not ast.ExpressionStatement");
+                            match &exp.alternative {
+                                Some(alt) => {
+                                    assert_eq!(
+                                        alt.statements.len(),
+                                        1,
+                                        "consequence is not 1 statements. got {}",
+                                        alt.statements.len()
+                                    );
 
-            identifier_helper(consequence.expression.as_ref().unwrap().as_ref(), "y");
+                                    assert!(
+                                        matches!(alt.statements[0], Statement::Expression(_)),
+                                        "alt.Statements[0] is not ast.ExpressionStatement.."
+                                    );
+                                    if let Statement::Expression(consequence) = &alt.statements[0] {
+                                        identifier_helper(
+                                            consequence.expression.as_ref().unwrap(),
+                                            "y",
+                                        );
+                                    }
+                                }
+                                None => panic!("exp.alternative is None"),
+                            }
+                        }
+                    }
+                }
+                None => {
+                    panic!("stmt.expression is None")
+                }
+            }
         }
     }
 
@@ -1181,49 +1214,62 @@ mod tests {
             program.statements.len()
         );
 
-        let stmt = program.statements[0]
-            .as_any()
-            .downcast_ref::<ast::ExpressionStatement>()
-            .expect("program.Statements[0] is not ast.ExpressionStatement.");
-
-        let function = stmt
-            .expression
-            .as_ref()
-            .unwrap()
-            .as_any()
-            .downcast_ref::<ast::FunctionLiteral>()
-            .expect("program.Statements[0] is not ast.FunctionLiteral.");
-
-        assert_eq!(
-            function.parameters.len(),
-            2,
-            "function literal parameters wrong. want 2, got {}",
-            function.parameters.len()
+        assert!(
+            matches!(program.statements[0], Statement::Expression(_)),
+            "program.Statements[0] is not ast.ExpressionStatement."
         );
 
-        literal_expression_helper(&function.parameters[0], Expected::Str("x"));
-        literal_expression_helper(&function.parameters[1], Expected::Str("y"));
+        if let Statement::Expression(stmt) = &program.statements[0] {
+            assert!(stmt.expression.is_some(), "Expression is None");
 
-        let body = function.body.as_ref().expect("Body is empty");
+            if let Some(expression) = &stmt.expression {
+                assert!(
+                    matches!(expression, Expression::FunctionLiteral(_)),
+                    "stmt.expression is not ast.FunctionLiteral."
+                );
 
-        assert_eq!(
-            body.statements.len(),
-            1,
-            "body.Statements does not contain 1 statements. got {}",
-            body.statements.len()
-        );
+                if let Expression::FunctionLiteral(function) = expression {
+                    assert_eq!(
+                        function.parameters.len(),
+                        2,
+                        "function literal parameters wrong. want 2, got {}",
+                        function.parameters.len()
+                    );
 
-        let body_stmt = body.statements[0]
-            .as_any()
-            .downcast_ref::<ast::ExpressionStatement>()
-            .expect("function body stmt is not ast.ExpressionStatement");
+                    literal_expression_helper(
+                        &Expression::Identifier(function.parameters[0].clone()),
+                        Expected::Str("x"),
+                    );
+                    literal_expression_helper(
+                        &Expression::Identifier(function.parameters[1].clone()),
+                        Expected::Str("y"),
+                    );
 
-        infix_expression_helper(
-            body_stmt.expression.as_ref().unwrap(),
-            Expected::Str("x"),
-            "+",
-            Expected::Str("y"),
-        );
+                    let body = function.body.as_ref().expect("Body is empty");
+
+                    assert_eq!(
+                        body.statements.len(),
+                        1,
+                        "body.Statements does not contain 1 statements. got {}",
+                        body.statements.len()
+                    );
+
+                    assert!(
+                        matches!(body.statements[0], Statement::Expression(_)),
+                        "function body stmt is not ast.ExpressionStatement"
+                    );
+
+                    if let Statement::Expression(body_stmt) = &body.statements[0] {
+                        infix_expression_helper(
+                            body_stmt.expression.as_ref().unwrap(),
+                            Expected::Str("x"),
+                            "+",
+                            Expected::Str("y"),
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1233,7 +1279,7 @@ mod tests {
             expected_params: Vec<&'a str>,
         }
 
-        let test: [TestCase; 3] = [
+        let tests: [TestCase; 3] = [
             TestCase {
                 input: "fn() {};",
                 expected_params: vec![],
@@ -1248,36 +1294,43 @@ mod tests {
             },
         ];
 
-        for tt in test.iter() {
+        for tt in tests.iter() {
             let l = Lexer::new(tt.input);
             let mut p = Parser::new(l);
 
             let program = p.parse_program().expect("Program is None");
             check_parser_error(p);
 
-            let stmt = program.statements[0]
-                .as_any()
-                .downcast_ref::<ast::ExpressionStatement>()
-                .expect("program.Statements[0] is not ast.ExpressionStatement.");
-
-            let function = stmt
-                .expression
-                .as_ref()
-                .unwrap()
-                .as_any()
-                .downcast_ref::<ast::FunctionLiteral>()
-                .expect("program.Statements[0] is not ast.FunctionLiteral.");
-
-            assert_eq!(
-                function.parameters.len(),
-                tt.expected_params.len(),
-                "length parameters wrong. want {}, got {}",
-                tt.expected_params.len(),
-                function.parameters.len()
+            assert!(
+                matches!(program.statements[0], Statement::Expression(_)),
+                "program.Statements[0] is not ast.ExpressionStatement."
             );
 
-            for (i, ident) in tt.expected_params.iter().enumerate() {
-                literal_expression_helper(&function.parameters[i], Expected::Str(ident));
+            if let Statement::Expression(stmt) = &program.statements[0] {
+                assert!(
+                    matches!(
+                        stmt.expression.as_ref().unwrap(),
+                        Expression::FunctionLiteral(_)
+                    ),
+                    "stmt.expression is not ast.FunctionLiteral."
+                );
+
+                if let Some(Expression::FunctionLiteral(function)) = &stmt.expression {
+                    assert_eq!(
+                        function.parameters.len(),
+                        tt.expected_params.len(),
+                        "length parameters wrong. want {}, got {}",
+                        tt.expected_params.len(),
+                        function.parameters.len()
+                    );
+
+                    for (i, ident) in tt.expected_params.iter().enumerate() {
+                        literal_expression_helper(
+                            &Expression::Identifier(function.parameters[i].clone()),
+                            Expected::Str(ident),
+                        );
+                    }
+                }
             }
         }
     }
@@ -1299,40 +1352,31 @@ mod tests {
             program.statements.len()
         );
 
-        let stmt = program.statements[0]
-            .as_any()
-            .downcast_ref::<ast::ExpressionStatement>()
-            .expect("program.Statements[0] is not ast.ExpressionStatement.");
-
-        let exp = stmt
-            .expression
-            .as_ref()
-            .unwrap()
-            .as_any()
-            .downcast_ref::<ast::CallExpression>()
-            .expect("stmt.Expression is not ast.CallExpression.");
-
-        identifier_helper(exp.function.as_ref(), "add");
-
-        assert_eq!(
-            exp.arguments.len(),
-            3,
-            "wrong length of arguments. got {}",
-            exp.arguments.len()
+        assert!(
+            matches!(program.statements[0], Statement::Expression(_)),
+            "program.Statements[0] is not ast.ExpressionStatement."
         );
 
-        literal_expression_helper(exp.arguments[0].as_ref(), Expected::Int64(1));
-        infix_expression_helper(
-            &exp.arguments[1],
-            Expected::Int64(2),
-            "*",
-            Expected::Int64(3),
-        );
-        infix_expression_helper(
-            &exp.arguments[2],
-            Expected::Int64(4),
-            "+",
-            Expected::Int64(5),
-        );
+        if let Statement::Expression(stmt) = &program.statements[0] {
+            assert!(
+                matches!(stmt.expression.as_ref().unwrap(), Expression::Call(_)),
+                "stmt.Expression is not ast.CallExpression."
+            );
+
+            if let Some(Expression::Call(exp)) = &stmt.expression {
+                identifier_helper(exp.function.as_ref(), "add");
+
+                assert_eq!(
+                    exp.arguments.len(),
+                    3,
+                    "wrong length of arguments. got {}",
+                    exp.arguments.len()
+                );
+
+                literal_expression_helper(&exp.arguments[0], Expected::Int(1));
+                infix_expression_helper(&exp.arguments[1], Expected::Int(2), "*", Expected::Int(3));
+                infix_expression_helper(&exp.arguments[2], Expected::Int(4), "+", Expected::Int(5));
+            }
+        }
     }
 }

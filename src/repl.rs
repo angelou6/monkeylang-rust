@@ -1,6 +1,6 @@
 use std::io::{Write, stdin, stdout};
 
-use crate::{ast::Node, lexer::Lexer, parser::Parser};
+use crate::{lexer::lexer::Lexer, parser::parser::Parser};
 
 pub fn start() {
     loop {

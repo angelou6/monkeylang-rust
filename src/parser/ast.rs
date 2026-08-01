@@ -1,95 +1,147 @@
-use std::{any::Any, rc::Rc};
+use std::rc::Rc;
 
-use crate::token;
-
-pub trait Node {
-    fn token_literal(&self) -> &str;
-    fn string(&self) -> String;
-}
-
-pub trait Statement: Node {
-    fn statement_node(&self);
-    fn as_any(&self) -> &dyn Any;
-}
-
-pub trait Expression: Node {
-    fn expression_node(&self);
-    fn as_any(&self) -> &dyn Any;
-}
+use crate::lexer::token::Token;
 
 pub struct ExpressionStatement {
-    pub token: token::Token,
-    pub expression: Option<Box<dyn Expression>>,
+    pub token: Token,
+    pub expression: Option<Expression>,
 }
 
+#[derive(Clone)]
 pub struct Identifier {
-    pub token: token::Token,
+    pub token: Token,
     pub value: Rc<str>,
 }
 
 pub struct LetStatement {
-    pub token: token::Token,
+    pub token: Token,
     pub name: Identifier,
-    pub value: Option<Box<dyn Expression>>,
+    pub value: Option<Expression>,
 }
 
 pub struct ReturnStatement {
-    pub token: token::Token,
-    pub return_value: Option<Box<dyn Expression>>,
+    pub token: Token,
+    pub return_value: Option<Expression>,
 }
 
 pub struct IntegerLiteral {
-    pub token: token::Token,
+    pub token: Token,
     pub value: i64,
 }
 
 pub struct PrefixExpression {
-    pub token: token::Token,
+    pub token: Token,
     pub operator: Rc<str>,
-    pub right: Option<Box<dyn Expression>>,
+    pub right: Box<Option<Expression>>,
 }
 
 pub struct InfixExpression {
-    pub token: token::Token,
-    pub left: Box<dyn Expression>,
+    pub token: Token,
+    pub left: Box<Expression>,
     pub operator: Rc<str>,
-    pub right: Box<dyn Expression>,
+    pub right: Box<Expression>,
 }
 
 pub struct Boolean {
-    pub token: token::Token,
+    pub token: Token,
     pub value: bool,
 }
 
 pub struct BlockStatement {
-    pub token: token::Token,
-    pub statements: Vec<Box<dyn Statement>>,
+    pub token: Token,
+    pub statements: Vec<Statement>,
 }
 
 pub struct IfExpression {
-    pub token: token::Token,
-    pub condition: Box<dyn Expression>,
+    pub token: Token,
+    pub condition: Box<Expression>,
     pub consequence: Option<BlockStatement>,
     pub alternative: Option<BlockStatement>,
 }
 
 pub struct FunctionLiteral {
-    pub token: token::Token,
+    pub token: Token,
     pub parameters: Vec<Identifier>,
     pub body: Option<BlockStatement>,
 }
 
 pub struct CallExpression {
-    pub token: token::Token,
-    pub function: Box<dyn Expression>,
-    pub arguments: Vec<Box<dyn Expression>>,
+    pub token: Token,
+    pub function: Box<Expression>,
+    pub arguments: Vec<Expression>,
 }
 
 pub struct Program {
-    pub statements: Vec<Box<dyn Statement>>,
+    pub statements: Vec<Statement>,
 }
 
-impl Node for ExpressionStatement {
+pub enum Statement {
+    Expression(ExpressionStatement),
+    Block(BlockStatement),
+    Let(LetStatement),
+    Return(ReturnStatement),
+}
+
+pub enum Expression {
+    Infix(InfixExpression),
+    Prefix(PrefixExpression),
+    If(IfExpression),
+    FunctionLiteral(FunctionLiteral),
+    Call(CallExpression),
+    Identifier(Identifier),
+    Boolean(Boolean),
+    IntegerLiteral(IntegerLiteral),
+}
+
+impl Statement {
+    pub fn token_literal(&self) -> &str {
+        match self {
+            Statement::Let(s) => s.token_literal(),
+            Statement::Return(s) => s.token_literal(),
+            Statement::Expression(s) => s.token_literal(),
+            Statement::Block(s) => s.token_literal(),
+        }
+    }
+
+    pub fn string(&self) -> String {
+        match self {
+            Statement::Let(s) => s.string(),
+            Statement::Return(s) => s.string(),
+            Statement::Expression(s) => s.string(),
+            Statement::Block(s) => s.string(),
+        }
+    }
+}
+
+impl Expression {
+    pub fn token_literal(&self) -> &str {
+        match self {
+            Expression::Infix(expr) => expr.token_literal(),
+            Expression::Prefix(expr) => expr.token_literal(),
+            Expression::If(expr) => expr.token_literal(),
+            Expression::FunctionLiteral(expr) => expr.token_literal(),
+            Expression::Call(expr) => expr.token_literal(),
+            Expression::Identifier(expr) => expr.token_literal(),
+            Expression::Boolean(expr) => expr.token_literal(),
+            Expression::IntegerLiteral(expr) => expr.token_literal(),
+        }
+    }
+
+    pub fn string(&self) -> String {
+        match self {
+            Expression::Infix(expr) => expr.string(),
+            Expression::Prefix(expr) => expr.string(),
+            Expression::If(expr) => expr.string(),
+            Expression::FunctionLiteral(expr) => expr.string(),
+            Expression::Call(expr) => expr.string(),
+            Expression::Identifier(expr) => expr.string(),
+            Expression::Boolean(expr) => expr.string(),
+            Expression::IntegerLiteral(expr) => expr.string(),
+        }
+    }
+}
+
+impl ExpressionStatement {
     fn token_literal(&self) -> &str {
         &self.token.literal
     }
@@ -100,19 +152,15 @@ impl Node for ExpressionStatement {
             None => "".to_string(),
         }
     }
-}
 
-impl Statement for ExpressionStatement {
     fn statement_node(&self) {}
-    fn as_any(&self) -> &dyn Any {
-        self as &dyn Any
-    }
 }
 
-impl Node for InfixExpression {
+impl InfixExpression {
     fn token_literal(&self) -> &str {
         &self.token.literal
     }
+
     fn string(&self) -> String {
         format!(
             "({} {} {})",
@@ -121,33 +169,39 @@ impl Node for InfixExpression {
             self.right.string()
         )
     }
-}
 
-impl Expression for InfixExpression {
     fn expression_node(&self) {}
-    fn as_any(&self) -> &dyn Any {
-        self as &dyn Any
-    }
 }
 
-impl Node for PrefixExpression {
-    fn token_literal(&self) -> &str {
+impl PrefixExpression {
+    pub fn token_literal(&self) -> &str {
         &self.token.literal
     }
+
     fn string(&self) -> String {
         format!(
             "({}{})",
             self.operator,
-            self.right.as_ref().unwrap().string() // I should probably not do this
+            match &*self.right {
+                Some(s) => s.string(),
+                None => "".to_string(),
+            }
         )
     }
+
+    fn expression_node(&self) {}
 }
 
-impl Expression for PrefixExpression {
-    fn expression_node(&self) {}
-    fn as_any(&self) -> &dyn Any {
-        self as &dyn Any
+impl Identifier {
+    pub fn token_literal(&self) -> &str {
+        &self.token.literal
     }
+
+    fn string(&self) -> String {
+        self.value.to_string()
+    }
+
+    fn expression_node(&self) {}
 }
 
 impl std::fmt::Display for Identifier {
@@ -156,7 +210,7 @@ impl std::fmt::Display for Identifier {
     }
 }
 
-impl Node for BlockStatement {
+impl BlockStatement {
     fn token_literal(&self) -> &str {
         &self.token.literal
     }
@@ -164,17 +218,11 @@ impl Node for BlockStatement {
     fn string(&self) -> String {
         self.statements.iter().map(|s| s.string()).collect()
     }
-}
 
-impl Statement for BlockStatement {
     fn statement_node(&self) {}
-
-    fn as_any(&self) -> &dyn Any {
-        self as &dyn Any
-    }
 }
 
-impl Node for IfExpression {
+impl IfExpression {
     fn token_literal(&self) -> &str {
         &self.token.literal
     }
@@ -196,17 +244,11 @@ impl Node for IfExpression {
 
         out
     }
-}
 
-impl Expression for IfExpression {
     fn expression_node(&self) {}
-
-    fn as_any(&self) -> &dyn Any {
-        self as &dyn Any
-    }
 }
 
-impl Node for FunctionLiteral {
+impl FunctionLiteral {
     fn token_literal(&self) -> &str {
         &self.token.literal
     }
@@ -222,17 +264,11 @@ impl Node for FunctionLiteral {
             self.body.as_ref().unwrap().string()
         )
     }
-}
 
-impl Expression for FunctionLiteral {
     fn expression_node(&self) {}
-
-    fn as_any(&self) -> &dyn Any {
-        self as &dyn Any
-    }
 }
 
-impl Node for CallExpression {
+impl CallExpression {
     fn token_literal(&self) -> &str {
         &self.token.literal
     }
@@ -248,35 +284,11 @@ impl Node for CallExpression {
                 .join(", "),
         )
     }
-}
 
-impl Expression for CallExpression {
     fn expression_node(&self) {}
-
-    fn as_any(&self) -> &dyn Any {
-        self as &dyn Any
-    }
 }
 
-impl Node for Identifier {
-    fn token_literal(&self) -> &str {
-        &self.token.literal
-    }
-
-    fn string(&self) -> String {
-        self.value.to_string()
-    }
-}
-
-impl Expression for Identifier {
-    fn expression_node(&self) {}
-
-    fn as_any(&self) -> &dyn Any {
-        self as &dyn Any
-    }
-}
-
-impl Node for Boolean {
+impl Boolean {
     fn token_literal(&self) -> &str {
         &self.token.literal
     }
@@ -284,18 +296,12 @@ impl Node for Boolean {
     fn string(&self) -> String {
         self.token.literal.to_string()
     }
-}
 
-impl Expression for Boolean {
     fn expression_node(&self) {}
-
-    fn as_any(&self) -> &dyn Any {
-        self as &dyn Any
-    }
 }
 
-impl Node for LetStatement {
-    fn token_literal(&self) -> &str {
+impl LetStatement {
+    pub fn token_literal(&self) -> &str {
         &self.token.literal
     }
 
@@ -310,17 +316,12 @@ impl Node for LetStatement {
             }
         )
     }
-}
 
-impl Statement for LetStatement {
     fn statement_node(&self) {}
-    fn as_any(&self) -> &dyn Any {
-        self as &dyn Any
-    }
 }
 
-impl Node for ReturnStatement {
-    fn token_literal(&self) -> &str {
+impl ReturnStatement {
+    pub fn token_literal(&self) -> &str {
         &self.token.literal
     }
 
@@ -334,33 +335,23 @@ impl Node for ReturnStatement {
             }
         )
     }
-}
 
-impl Statement for ReturnStatement {
     fn statement_node(&self) {}
-    fn as_any(&self) -> &dyn Any {
-        self as &dyn Any
-    }
 }
 
-impl Expression for IntegerLiteral {
-    fn expression_node(&self) {}
-
-    fn as_any(&self) -> &dyn Any {
-        self as &dyn Any
-    }
-}
-
-impl Node for IntegerLiteral {
-    fn token_literal(&self) -> &str {
+impl IntegerLiteral {
+    pub fn token_literal(&self) -> &str {
         &self.token.literal
     }
+
     fn string(&self) -> String {
         self.token.literal.to_string()
     }
+
+    fn expression_node(&self) {}
 }
 
-impl Node for Program {
+impl Program {
     fn token_literal(&self) -> &str {
         match self.statements.first() {
             Some(stmt) => stmt.token_literal(),
@@ -368,21 +359,21 @@ impl Node for Program {
         }
     }
 
-    fn string(&self) -> String {
+    pub fn string(&self) -> String {
         self.statements.iter().map(|s| s.string()).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::token::{Token, TokenType};
+    use crate::lexer::token::{Token, TokenType};
 
     use super::*;
 
     #[test]
     fn test_string() {
         let program = Program {
-            statements: vec![Box::new(LetStatement {
+            statements: vec![Statement::Let(LetStatement {
                 token: Token {
                     token_type: TokenType::Let,
                     literal: "let".into(),
@@ -394,7 +385,7 @@ mod tests {
                     },
                     value: "myVar".into(),
                 },
-                value: Some(Box::new(Identifier {
+                value: Some(Expression::Identifier(Identifier {
                     token: Token {
                         token_type: TokenType::Ident,
                         literal: "anotherVar".into(),
