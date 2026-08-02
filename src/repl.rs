@@ -1,8 +1,18 @@
-use std::io::{Write, stdin, stdout};
+use std::{
+    cell::RefCell,
+    io::{Write, stdin, stdout},
+    rc::Rc,
+};
 
-use crate::{lexer::lexer::Lexer, parser::parser::Parser};
+use crate::{
+    evaluation::{evaluator, object::Enviroment},
+    lexer::lexer::Lexer,
+    parser::{ast::Node, parser::Parser},
+};
 
 pub fn start() {
+    let env = Rc::new(RefCell::new(Enviroment::new()));
+
     loop {
         let mut input = String::new();
 
@@ -21,6 +31,9 @@ pub fn start() {
             println!("\t{}", p.errors.join(", "))
         }
 
-        println!("{}", program.string())
+        let evaluated = evaluator::eval(Node::Program(program), &env);
+        if let Some(e) = evaluated {
+            println!("{}", e.inspect())
+        }
     }
 }

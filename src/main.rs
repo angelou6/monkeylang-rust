@@ -1,3 +1,4 @@
+mod evaluation;
 mod lexer;
 mod parser;
 mod repl;

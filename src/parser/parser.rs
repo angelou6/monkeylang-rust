@@ -297,7 +297,7 @@ impl<'a> Parser<'a> {
         Some(Expression::If(ast::IfExpression {
             token: tok,
             condition: Box::new(condition.unwrap()),
-            consequence: Some(consequence),
+            consequence: consequence,
             alternative: alternative,
         }))
     }
@@ -1089,7 +1089,7 @@ mod tests {
                         Expected::Str("y"),
                     );
 
-                    let consequences = &exp.consequence.as_ref().unwrap().statements;
+                    let consequences = &exp.consequence.statements;
                     assert_eq!(
                         consequences.len(),
                         1,
@@ -1149,7 +1149,7 @@ mod tests {
                             Expected::Str("y"),
                         );
 
-                        let consequences = &exp.consequence.as_ref().unwrap().statements;
+                        let consequences = &exp.consequence.statements;
                         assert_eq!(
                             consequences.len(),
                             1,

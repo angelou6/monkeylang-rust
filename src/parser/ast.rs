@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use crate::lexer::token::Token;
 
+#[derive(Clone)]
 pub struct ExpressionStatement {
     pub token: Token,
     pub expression: Option<Expression>,
@@ -13,28 +14,33 @@ pub struct Identifier {
     pub value: Rc<str>,
 }
 
+#[derive(Clone)]
 pub struct LetStatement {
     pub token: Token,
     pub name: Identifier,
     pub value: Option<Expression>,
 }
 
+#[derive(Clone)]
 pub struct ReturnStatement {
     pub token: Token,
     pub return_value: Option<Expression>,
 }
 
+#[derive(Clone)]
 pub struct IntegerLiteral {
     pub token: Token,
     pub value: i64,
 }
 
+#[derive(Clone)]
 pub struct PrefixExpression {
     pub token: Token,
     pub operator: Rc<str>,
     pub right: Box<Option<Expression>>,
 }
 
+#[derive(Clone)]
 pub struct InfixExpression {
     pub token: Token,
     pub left: Box<Expression>,
@@ -42,29 +48,34 @@ pub struct InfixExpression {
     pub right: Box<Expression>,
 }
 
+#[derive(Clone)]
 pub struct Boolean {
     pub token: Token,
     pub value: bool,
 }
 
+#[derive(Clone)]
 pub struct BlockStatement {
     pub token: Token,
     pub statements: Vec<Statement>,
 }
 
+#[derive(Clone)]
 pub struct IfExpression {
     pub token: Token,
     pub condition: Box<Expression>,
-    pub consequence: Option<BlockStatement>,
+    pub consequence: BlockStatement,
     pub alternative: Option<BlockStatement>,
 }
 
+#[derive(Clone)]
 pub struct FunctionLiteral {
     pub token: Token,
     pub parameters: Vec<Identifier>,
     pub body: Option<BlockStatement>,
 }
 
+#[derive(Clone)]
 pub struct CallExpression {
     pub token: Token,
     pub function: Box<Expression>,
@@ -75,6 +86,13 @@ pub struct Program {
     pub statements: Vec<Statement>,
 }
 
+pub enum Node {
+    Program(Program),
+    Statement(Statement),
+    Expression(Expression),
+}
+
+#[derive(Clone)]
 pub enum Statement {
     Expression(ExpressionStatement),
     Block(BlockStatement),
@@ -82,6 +100,7 @@ pub enum Statement {
     Return(ReturnStatement),
 }
 
+#[derive(Clone)]
 pub enum Expression {
     Infix(InfixExpression),
     Prefix(PrefixExpression),
@@ -197,7 +216,7 @@ impl Identifier {
         &self.token.literal
     }
 
-    fn string(&self) -> String {
+    pub fn string(&self) -> String {
         self.value.to_string()
     }
 
@@ -215,7 +234,7 @@ impl BlockStatement {
         &self.token.literal
     }
 
-    fn string(&self) -> String {
+    pub fn string(&self) -> String {
         self.statements.iter().map(|s| s.string()).collect()
     }
 
@@ -231,10 +250,7 @@ impl IfExpression {
         let mut out = String::from(format!(
             "if {} {}",
             self.condition.string(),
-            self.consequence
-                .as_ref()
-                .expect("Consequence is None")
-                .string()
+            self.consequence.string()
         ));
 
         if self.alternative.is_some() {
