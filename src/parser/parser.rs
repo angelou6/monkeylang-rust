@@ -148,14 +148,12 @@ impl<'a> Parser<'a> {
         self.next_token();
 
         Some(Expression::Prefix(ast::PrefixExpression {
-            token: tok.clone(),
             operator: tok.literal,
             right: Box::new(self.parse_expression(Precedence::Prefix)),
         }))
     }
 
     fn parse_index_expression(&mut self, left: ast::Expression) -> Option<Expression> {
-        let token = self.cur_token.clone();
         self.next_token();
 
         let index = self.parse_expression(Precedence::Lowest).unwrap();
@@ -164,7 +162,6 @@ impl<'a> Parser<'a> {
             None
         } else {
             Some(Expression::Index(ast::IndexExpression {
-                token: token,
                 left: Box::new(left),
                 index: Box::new(index),
             }))
@@ -173,7 +170,6 @@ impl<'a> Parser<'a> {
 
     fn parse_call_expression(&mut self, function: ast::Expression) -> Option<Expression> {
         Some(Expression::Call(ast::CallExpression {
-            token: self.cur_token.clone(),
             function: Box::new(function),
             arguments: self.parse_expression_list(TokenType::Rparen),
         }))
@@ -185,7 +181,6 @@ impl<'a> Parser<'a> {
         self.next_token();
 
         Some(Expression::Infix(ast::InfixExpression {
-            token: tok.clone(),
             operator: tok.literal,
             left: Box::new(left),
             right: Box::new(self.parse_expression(precedence).unwrap()),
@@ -257,10 +252,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_block_statement(&mut self) -> ast::BlockStatement {
-        let mut block = ast::BlockStatement {
-            token: self.cur_token.clone(),
-            statements: vec![],
-        };
+        let mut block = ast::BlockStatement { statements: vec![] };
 
         self.next_token();
 
@@ -276,8 +268,6 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_if_expression(&mut self) -> Option<Expression> {
-        let tok = self.cur_token.clone();
-
         if !self.expect_peek(TokenType::Lparen) {
             return None;
         }
@@ -305,7 +295,6 @@ impl<'a> Parser<'a> {
         }
 
         Some(Expression::If(ast::IfExpression {
-            token: tok,
             condition: Box::new(condition.unwrap()),
             consequence: consequence,
             alternative: alternative,
@@ -369,16 +358,12 @@ impl<'a> Parser<'a> {
 
     fn parse_array_literal(&mut self) -> Option<Expression> {
         Some(Expression::Array(ast::ArrayLiteral {
-            token: self.cur_token.clone(),
             elements: self.parse_expression_list(TokenType::Rbracket),
         }))
     }
 
     fn parse_hash_literal(&mut self) -> Option<Expression> {
-        let mut hash = ast::HashLiteral {
-            token: self.cur_token.clone(),
-            pairs: vec![],
-        };
+        let mut hash = ast::HashLiteral { pairs: vec![] };
 
         while !self.peek_token_is(&TokenType::Rbrace) {
             self.next_token();
@@ -405,7 +390,6 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_function_literal(&mut self) -> Option<Expression> {
-        let tok = self.cur_token.clone();
         if !self.expect_peek(TokenType::Lparen) {
             return None;
         }
@@ -416,7 +400,6 @@ impl<'a> Parser<'a> {
         }
 
         Some(Expression::FunctionLiteral(ast::FunctionLiteral {
-            token: tok,
             parameters: params,
             body: Some(self.parse_block_statement()),
         }))
@@ -488,10 +471,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expression_statement(&mut self) -> Statement {
-        let mut stmt = ast::ExpressionStatement {
-            token: self.cur_token.clone(),
-            expression: None,
-        };
+        let mut stmt = ast::ExpressionStatement { expression: None };
 
         stmt.expression = self.parse_expression(Precedence::Lowest);
 
@@ -533,14 +513,12 @@ mod tests {
     #[derive(Copy, Clone)]
     enum Expected<'a> {
         Int(i64),
-        // Int32(i32),
         Str(&'a str),
         Bool(bool),
     }
 
     fn literal_expression_helper(exp: &Expression, expected: Expected) {
         match expected {
-            // Expected::Int32(e) => integer_literal_helper(exp, e as i64),
             Expected::Int(e) => integer_literal_helper(exp, e),
             Expected::Str(e) => identifier_helper(exp, e),
             Expected::Bool(e) => boolean_helper(exp, e),

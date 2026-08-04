@@ -4,7 +4,6 @@ use crate::{lexer::token::Token, parser::hash::FakeHash};
 
 #[derive(Clone)]
 pub struct ExpressionStatement {
-    pub token: Token,
     pub expression: Option<Expression>,
 }
 
@@ -35,14 +34,12 @@ pub struct IntegerLiteral {
 
 #[derive(Clone)]
 pub struct PrefixExpression {
-    pub token: Token,
     pub operator: Rc<str>,
     pub right: Box<Option<Expression>>,
 }
 
 #[derive(Clone)]
 pub struct InfixExpression {
-    pub token: Token,
     pub left: Box<Expression>,
     pub operator: Rc<str>,
     pub right: Box<Expression>,
@@ -62,19 +59,16 @@ pub struct StringLiteral {
 
 #[derive(Clone)]
 pub struct ArrayLiteral {
-    pub token: Token,
     pub elements: Vec<Expression>,
 }
 
 #[derive(Clone)]
 pub struct BlockStatement {
-    pub token: Token,
     pub statements: Vec<Statement>,
 }
 
 #[derive(Clone)]
 pub struct IfExpression {
-    pub token: Token,
     pub condition: Box<Expression>,
     pub consequence: BlockStatement,
     pub alternative: Option<BlockStatement>,
@@ -82,28 +76,24 @@ pub struct IfExpression {
 
 #[derive(Clone)]
 pub struct FunctionLiteral {
-    pub token: Token,
     pub parameters: Vec<Identifier>,
     pub body: Option<BlockStatement>,
 }
 
 #[derive(Clone)]
 pub struct CallExpression {
-    pub token: Token,
     pub function: Box<Expression>,
     pub arguments: Vec<Expression>,
 }
 
 #[derive(Clone)]
 pub struct IndexExpression {
-    pub token: Token,
     pub left: Box<Expression>,
     pub index: Box<Expression>,
 }
 
 #[derive(Clone)]
 pub struct HashLiteral {
-    pub token: Token,
     pub pairs: Vec<FakeHash>,
 }
 
@@ -142,12 +132,12 @@ pub enum Expression {
 }
 
 impl Statement {
+    #[cfg(test)]
     pub fn token_literal(&self) -> &str {
         match self {
             Statement::Let(s) => s.token_literal(),
             Statement::Return(s) => s.token_literal(),
-            Statement::Expression(s) => s.token_literal(),
-            Statement::Block(s) => s.token_literal(),
+            _ => "",
         }
     }
 
@@ -162,23 +152,6 @@ impl Statement {
 }
 
 impl Expression {
-    pub fn token_literal(&self) -> &str {
-        match self {
-            Expression::Infix(expr) => expr.token_literal(),
-            Expression::Prefix(expr) => expr.token_literal(),
-            Expression::If(expr) => expr.token_literal(),
-            Expression::FunctionLiteral(expr) => expr.token_literal(),
-            Expression::Call(expr) => expr.token_literal(),
-            Expression::Identifier(expr) => expr.token_literal(),
-            Expression::Boolean(expr) => expr.token_literal(),
-            Expression::String(expr) => expr.token_literal(),
-            Expression::IntegerLiteral(expr) => expr.token_literal(),
-            Expression::Array(expr) => expr.token_literal(),
-            Expression::Index(expr) => expr.token_literal(),
-            Expression::Hash(expr) => expr.token_literal(),
-        }
-    }
-
     pub fn string(&self) -> String {
         match self {
             Expression::Infix(expr) => expr.string(),
@@ -198,25 +171,15 @@ impl Expression {
 }
 
 impl ExpressionStatement {
-    fn token_literal(&self) -> &str {
-        &self.token.literal
-    }
-
     fn string(&self) -> String {
         match &self.expression {
             Some(es) => es.string(),
             None => "".to_string(),
         }
     }
-
-    fn statement_node(&self) {}
 }
 
 impl InfixExpression {
-    fn token_literal(&self) -> &str {
-        &self.token.literal
-    }
-
     fn string(&self) -> String {
         format!(
             "({} {} {})",
@@ -225,15 +188,9 @@ impl InfixExpression {
             self.right.string()
         )
     }
-
-    fn expression_node(&self) {}
 }
 
 impl PrefixExpression {
-    pub fn token_literal(&self) -> &str {
-        &self.token.literal
-    }
-
     fn string(&self) -> String {
         format!(
             "({}{})",
@@ -244,11 +201,10 @@ impl PrefixExpression {
             }
         )
     }
-
-    fn expression_node(&self) {}
 }
 
 impl Identifier {
+    #[cfg(test)]
     pub fn token_literal(&self) -> &str {
         &self.token.literal
     }
@@ -256,8 +212,6 @@ impl Identifier {
     pub fn string(&self) -> String {
         self.value.to_string()
     }
-
-    fn expression_node(&self) {}
 }
 
 impl std::fmt::Display for Identifier {
@@ -267,22 +221,12 @@ impl std::fmt::Display for Identifier {
 }
 
 impl BlockStatement {
-    fn token_literal(&self) -> &str {
-        &self.token.literal
-    }
-
     pub fn string(&self) -> String {
         self.statements.iter().map(|s| s.string()).collect()
     }
-
-    fn statement_node(&self) {}
 }
 
 impl IfExpression {
-    fn token_literal(&self) -> &str {
-        &self.token.literal
-    }
-
     fn string(&self) -> String {
         let mut out = String::from(format!(
             "if {} {}",
@@ -297,15 +241,9 @@ impl IfExpression {
 
         out
     }
-
-    fn expression_node(&self) {}
 }
 
 impl FunctionLiteral {
-    fn token_literal(&self) -> &str {
-        &self.token.literal
-    }
-
     fn string(&self) -> String {
         format!(
             "({}) {}",
@@ -317,15 +255,9 @@ impl FunctionLiteral {
             self.body.as_ref().unwrap().string()
         )
     }
-
-    fn expression_node(&self) {}
 }
 
 impl CallExpression {
-    fn token_literal(&self) -> &str {
-        &self.token.literal
-    }
-
     fn string(&self) -> String {
         format!(
             "{}({})",
@@ -337,39 +269,21 @@ impl CallExpression {
                 .join(", "),
         )
     }
-
-    fn expression_node(&self) {}
 }
 
 impl Boolean {
-    fn token_literal(&self) -> &str {
-        &self.token.literal
-    }
-
     fn string(&self) -> String {
         self.token.literal.to_string()
     }
-
-    fn expression_node(&self) {}
 }
 
 impl StringLiteral {
-    fn token_literal(&self) -> &str {
-        &self.token.literal
-    }
-
     fn string(&self) -> String {
         self.token.literal.to_string()
     }
-
-    fn expression_node(&self) {}
 }
 
 impl ArrayLiteral {
-    fn token_literal(&self) -> &str {
-        &self.token.literal
-    }
-
     fn string(&self) -> String {
         format!(
             "[{}]",
@@ -380,15 +294,9 @@ impl ArrayLiteral {
                 .join(", ")
         )
     }
-
-    fn expression_node(&self) {}
 }
 
 impl HashLiteral {
-    fn token_literal(&self) -> &str {
-        &self.token.literal
-    }
-
     fn string(&self) -> String {
         format!(
             "{{{}}}",
@@ -399,20 +307,12 @@ impl HashLiteral {
                 .join(", ")
         )
     }
-
-    fn expression_node(&self) {}
 }
 
 impl IndexExpression {
-    fn token_literal(&self) -> &str {
-        &self.token.literal
-    }
-
     fn string(&self) -> String {
         format!("({}[{}])", self.left.string(), self.index.string())
     }
-
-    fn expression_node(&self) {}
 }
 
 impl LetStatement {
@@ -431,8 +331,6 @@ impl LetStatement {
             }
         )
     }
-
-    fn statement_node(&self) {}
 }
 
 impl ReturnStatement {
@@ -450,11 +348,10 @@ impl ReturnStatement {
             }
         )
     }
-
-    fn statement_node(&self) {}
 }
 
 impl IntegerLiteral {
+    #[cfg(test)]
     pub fn token_literal(&self) -> &str {
         &self.token.literal
     }
@@ -462,18 +359,10 @@ impl IntegerLiteral {
     fn string(&self) -> String {
         self.token.literal.to_string()
     }
-
-    fn expression_node(&self) {}
 }
 
 impl Program {
-    fn token_literal(&self) -> &str {
-        match self.statements.first() {
-            Some(stmt) => stmt.token_literal(),
-            None => "",
-        }
-    }
-
+    #[cfg(test)]
     pub fn string(&self) -> String {
         self.statements.iter().map(|s| s.string()).collect()
     }

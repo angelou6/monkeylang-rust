@@ -32,8 +32,6 @@ pub fn start() {
         }
 
         let evaluated = evaluator::eval(Node::Program(program), &env);
-        if let Some(e) = evaluated {
-            println!("{}", e.inspect())
-        }
+        println!("{}", evaluated.inspect());
     }
 }

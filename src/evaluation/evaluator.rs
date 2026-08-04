@@ -8,140 +8,129 @@ use crate::{
     parser::ast::{self, Expression, HashLiteral, Node, Statement},
 };
 
-fn new_error(message: String) -> object::Error {
-    object::Error { message: message }
+fn new_error(message: String) -> Object {
+    Object::Error(message)
 }
 
 fn is_error(obj: &Object) -> bool {
     matches!(obj, Object::Error(_))
 }
 
-pub fn eval(node: Node, env: &Rc<RefCell<object::Enviroment>>) -> Option<Object> {
+pub fn eval(node: Node, env: &Rc<RefCell<object::Enviroment>>) -> Object {
     match node {
         Node::Program(p) => eval_program(p, env),
         Node::Statement(s) => match s {
             Statement::Expression(e) => match e.expression {
                 Some(expression) => eval(Node::Expression(expression), env),
-                None => None,
+                None => Object::Null,
             },
             Statement::Block(b) => eval_block_statement(b, env),
             Statement::Return(r) => {
-                let val = eval(Node::Expression(r.return_value?), env);
-                match val {
-                    Some(v) => {
-                        if is_error(&v) {
-                            Some(v)
-                        } else {
-                            Some(Object::Return(object::Return { value: Box::new(v) }))
-                        }
-                    }
-                    None => None,
+                let val = match r.return_value {
+                    Some(ret) => eval(Node::Expression(ret), env),
+                    None => new_error("No return message was given.".to_string()),
+                };
+                if is_error(&val) {
+                    val
+                } else {
+                    Object::Return(Box::new(val))
                 }
             }
             Statement::Let(l) => match l.value {
                 Some(v) => {
-                    let val = eval(Node::Expression(v), env)?;
+                    let val = eval(Node::Expression(v), env);
                     if is_error(&val) {
-                        Some(val)
+                        val
                     } else {
                         env.borrow_mut().set(&l.name.value, val);
-                        None
+                        Object::Null
                     }
                 }
-                None => None,
+                None => Object::Null,
             },
         },
         Node::Expression(e) => match e {
-            Expression::IntegerLiteral(i) => {
-                Some(Object::Integer(object::Integer { value: i.value }))
-            }
-            Expression::Boolean(b) => Some(Object::Boolean(object::Boolean { value: b.value })),
+            Expression::IntegerLiteral(i) => Object::Integer(i.value),
+            Expression::Boolean(b) => Object::Boolean(b.value),
             Expression::Prefix(p) => match *p.right {
                 Some(r) => {
-                    let right_val = eval(Node::Expression(r), env);
-                    match right_val {
-                        Some(right) => {
-                            if is_error(&right) {
-                                Some(right)
-                            } else {
-                                Some(eval_prefix_expression(&p.operator, right))
-                            }
-                        }
-                        None => None,
+                    let right = eval(Node::Expression(r), env);
+                    if is_error(&right) {
+                        right
+                    } else {
+                        eval_prefix_expression(&p.operator, right)
                     }
                 }
-                None => None,
+                None => Object::Null,
             },
             Expression::Infix(i) => {
-                let left = eval(Node::Expression(*i.left), env)?;
+                let left = eval(Node::Expression(*i.left), env);
                 if is_error(&left) {
-                    return Some(left);
+                    return left;
                 }
 
-                let right = eval(Node::Expression(*i.right), env)?;
+                let right = eval(Node::Expression(*i.right), env);
                 if is_error(&right) {
-                    return Some(right);
+                    return right;
                 }
 
-                Some(eval_infix_expression(&i.operator, &left, &right))
+                eval_infix_expression(&i.operator, &left, &right)
             }
-            Expression::If(if_expr) => Some(eval_if_expression(if_expr, env)),
-            Expression::Identifier(i) => Some(eval_identifier(i, &env)),
-            Expression::FunctionLiteral(f) => Some(Object::Function(object::Function {
+            Expression::If(if_expr) => eval_if_expression(if_expr, env),
+            Expression::Identifier(i) => eval_identifier(i, &env),
+            Expression::FunctionLiteral(f) => Object::Function(object::Function {
                 parameters: f.parameters,
                 body: f.body.unwrap(),
                 env: Rc::clone(env),
-            })),
+            }),
             Expression::Call(c) => {
-                let function = eval(Node::Expression(*c.function), &env).unwrap();
+                let function = eval(Node::Expression(*c.function), &env);
                 if is_error(&function) {
-                    return Some(function);
+                    return function;
                 }
 
                 let args = eval_expression(c.arguments, &env);
                 if args.len() == 1 && is_error(&args[0]) {
-                    return Some(args[0].clone());
+                    args[0].clone()
+                } else {
+                    apply_function(function, args)
                 }
-
-                Some(apply_function(function, args))
             }
-            Expression::String(s) => Some(Object::String(object::StringLiteral { value: s.value })),
+            Expression::String(s) => Object::String(s.value),
             Expression::Array(arr) => {
                 let elements = eval_expression(arr.elements, env);
                 if elements.len() == 1 && is_error(&elements[0]) {
-                    Some(elements[0].clone())
+                    elements[0].clone()
                 } else {
-                    Some(Object::Array(object::Array { elements: elements }))
+                    Object::Array(elements)
                 }
             }
             Expression::Index(i) => {
-                let left = eval(Node::Expression(*i.left), env).unwrap();
+                let left = eval(Node::Expression(*i.left), env);
                 if is_error(&left) {
-                    return Some(left);
+                    return left;
                 }
-                let index = eval(Node::Expression(*i.index), env).unwrap();
+                let index = eval(Node::Expression(*i.index), env);
                 if is_error(&index) {
-                    return Some(index);
+                    return index;
                 }
 
-                Some(eval_index_expression(left, index))
+                eval_index_expression(left, index)
             }
-            Expression::Hash(h) => Some(eval_hash_literal(h, env)),
+            Expression::Hash(h) => eval_hash_literal(h, env),
         },
     }
 }
 
-fn eval_program(program: ast::Program, env: &Rc<RefCell<object::Enviroment>>) -> Option<Object> {
-    let mut result: Option<Object> = None;
+fn eval_program(program: ast::Program, env: &Rc<RefCell<object::Enviroment>>) -> Object {
+    let mut result: Object = Object::Null;
 
     for statement in program.statements.into_iter() {
         result = eval(Node::Statement(statement), env);
-        if let Some(res) = result.clone() {
-            match res {
-                Object::Return(return_value) => return Some(*return_value.value),
-                Object::Error(err) => return Some(Object::Error(err)),
-                _ => continue,
-            }
+        match result {
+            Object::Return(return_value) => return *return_value,
+            Object::Error(err) => return Object::Error(err),
+            _ => continue,
         }
     }
 
@@ -150,26 +139,22 @@ fn eval_program(program: ast::Program, env: &Rc<RefCell<object::Enviroment>>) ->
 
 fn eval_index_expression(left: Object, index: Object) -> Object {
     match (&left, &index) {
-        (Object::Array(arr), Object::Integer(i)) => eval_array_index_expression(arr, i),
+        (Object::Array(arr), Object::Integer(i)) => eval_array_index_expression(arr, *i),
         (Object::Hash(hash), _) => eval_hash_index_expression(hash, index),
-        _ => Object::Error(new_error(format!("index operator not supported: {left}"))),
+        _ => new_error(format!("index operator not supported: {left}")),
     }
 }
 
-fn eval_hash_index_expression(hash: &object::Hash, key: Object) -> Object {
+fn eval_hash_index_expression(hash: &HashMap<object::Hashable, Object>, key: Object) -> Object {
     let key_str = format!("{key}");
     let hash_key: object::Hashable = match key.try_into() {
         Ok(hash_key) => hash_key,
-        Err(_) => {
-            return Object::Error(object::Error {
-                message: format!("unusable as hash key: {key_str}"),
-            });
-        }
+        Err(_) => return new_error(format!("unusable as hash key: {key_str}")),
     };
 
-    match hash.pairs.get(&hash_key) {
+    match hash.get(&hash_key) {
         Some(pair) => pair.clone(),
-        None => Object::Null(object::Null),
+        None => Object::Null,
     }
 }
 
@@ -177,7 +162,7 @@ fn eval_hash_literal(hash: HashLiteral, env: &Rc<RefCell<object::Enviroment>>) -
     let mut pairs = HashMap::new();
 
     for hash_pairs in hash.pairs.iter() {
-        let key = eval(Node::Expression(hash_pairs.key.clone()), env).unwrap();
+        let key = eval(Node::Expression(hash_pairs.key.clone()), env);
         if is_error(&key) {
             return key;
         }
@@ -185,14 +170,10 @@ fn eval_hash_literal(hash: HashLiteral, env: &Rc<RefCell<object::Enviroment>>) -
         let key_str = format!("{key}");
         let hash_key: object::Hashable = match key.try_into() {
             Ok(hash_key) => hash_key,
-            Err(_) => {
-                return Object::Error(object::Error {
-                    message: format!("unusable as hash key: {key_str}"),
-                });
-            }
+            Err(_) => return new_error(format!("unusable as hash key: {key_str}")),
         };
 
-        let value = eval(Node::Expression(hash_pairs.value.clone()), env).unwrap();
+        let value = eval(Node::Expression(hash_pairs.value.clone()), env);
         if is_error(&value) {
             return value;
         }
@@ -200,32 +181,29 @@ fn eval_hash_literal(hash: HashLiteral, env: &Rc<RefCell<object::Enviroment>>) -
         pairs.insert(hash_key, value);
     }
 
-    Object::Hash(object::Hash { pairs })
+    Object::Hash(pairs)
 }
 
-fn eval_array_index_expression(array: &object::Array, index: &object::Integer) -> Object {
-    let idx = index.value;
-    let max = array.elements.len() as i64 - 1;
+fn eval_array_index_expression(array: &Vec<Object>, index: i64) -> Object {
+    let max = array.len() as i64 - 1;
 
-    if idx < 0 || idx > max {
-        Object::Null(object::Null)
+    if index < 0 || index > max {
+        Object::Null
     } else {
-        array.elements[idx as usize].clone()
+        array[index as usize].clone()
     }
 }
 
 fn eval_block_statement(
     block: ast::BlockStatement,
     env: &Rc<RefCell<object::Enviroment>>,
-) -> Option<Object> {
-    let mut result: Option<Object> = None;
+) -> Object {
+    let mut result: Object = Object::Null;
 
     for statement in block.statements.into_iter() {
         result = eval(Node::Statement(statement), env);
-        if let Some(res) = result.clone() {
-            if matches!(res, Object::Return(_)) || matches!(res, Object::Error(_)) {
-                return Some(res);
-            }
+        if matches!(result, Object::Return(_)) || matches!(result, Object::Error(_)) {
+            return result;
         }
     }
 
@@ -237,9 +215,9 @@ fn eval_identifier(node: ast::Identifier, env: &Rc<RefCell<object::Enviroment>>)
     let val = e.get(&node.value);
     match val {
         Some(v) => v.clone(),
-        None => match BUILTINS.get(node.value.as_ref()) {
-            Some(f) => Object::BuiltIn(f.clone()),
-            None => Object::Error(new_error(format!("identifier not found: {}", node.value))),
+        None => match BUILTINS.with(|b| b.get(node.value.as_ref()).cloned()) {
+            Some(f) => f.clone(),
+            None => new_error(format!("identifier not found: {}", node.value)),
         },
     }
 }
@@ -250,7 +228,7 @@ fn eval_expression(
 ) -> Vec<Object> {
     let mut result = vec![];
     for e in exps.into_iter() {
-        let evaluated = eval(Node::Expression(e), env).unwrap();
+        let evaluated = eval(Node::Expression(e), env);
         if is_error(&evaluated) {
             return vec![evaluated];
         }
@@ -266,12 +244,11 @@ fn apply_function(func: Object, args: Vec<Object>) -> Object {
             let evaluated = eval(
                 Node::Statement(Statement::Block(f.body)),
                 &Rc::new(RefCell::new(extended_env)),
-            )
-            .unwrap();
+            );
             unwrapped_return_value(evaluated)
         }
-        Object::BuiltIn(b) => (b.func)(args),
-        _ => Object::Error(new_error(format!("not a function: {}", func))),
+        Object::BuiltIn(b) => b(args),
+        _ => new_error(format!("not a function: {}", func)),
     }
 }
 
@@ -285,15 +262,14 @@ fn extended_function_env(func: &object::Function, args: Vec<Object>) -> object::
 
 fn unwrapped_return_value(obj: Object) -> Object {
     if let Object::Return(return_value) = obj {
-        *return_value.value
+        *return_value
     } else {
         obj
     }
 }
 
 fn eval_if_expression(ie: ast::IfExpression, env: &Rc<RefCell<object::Enviroment>>) -> Object {
-    let condition =
-        eval(Node::Expression(*ie.condition), env).unwrap_or(Object::Null(object::Null));
+    let condition = eval(Node::Expression(*ie.condition), env);
 
     if is_error(&condition) {
         return condition;
@@ -301,19 +277,18 @@ fn eval_if_expression(ie: ast::IfExpression, env: &Rc<RefCell<object::Enviroment
 
     if is_truthy(condition) {
         eval(Node::Statement(Statement::Block(ie.consequence)), env)
-            .unwrap_or(Object::Null(object::Null))
     } else if let Some(alt) = ie.alternative {
-        eval(Node::Statement(Statement::Block(alt)), env).unwrap_or(Object::Null(object::Null))
+        eval(Node::Statement(Statement::Block(alt)), env)
     } else {
-        Object::Null(object::Null)
+        Object::Null
     }
 }
 
 fn is_truthy(obj: Object) -> bool {
     match obj {
-        Object::Null(_) => false,
-        Object::Boolean(object::Boolean { value: true }) => true,
-        Object::Boolean(object::Boolean { value: false }) => false,
+        Object::Null => false,
+        Object::Boolean(true) => true,
+        Object::Boolean(false) => false,
         _ => true,
     }
 }
@@ -322,20 +297,14 @@ fn eval_infix_expression(operator: &str, left: &Object, right: &Object) -> Objec
     match (left, right) {
         (Object::Integer(l), Object::Integer(r)) => eval_integer_infix_expression(operator, l, r),
         (Object::Boolean(l), Object::Boolean(r)) => match operator {
-            "==" => Object::Boolean(object::Boolean {
-                value: l.value == r.value,
-            }),
-            "!=" => Object::Boolean(object::Boolean {
-                value: l.value != r.value,
-            }),
-            _ => Object::Error(new_error(format!(
-                "type mismatch: {left} {operator} {right}"
-            ))),
+            "==" => Object::Boolean(l == r),
+            "!=" => Object::Boolean(l != r),
+            _ => new_error(format!("type mismatch: {left} {operator} {right}")),
         },
-        (Object::String(l), Object::String(r)) => eval_string_infix_expression(operator, l, r),
-        _ => Object::Error(new_error(format!(
-            "type mismatch: {left} {operator} {right}"
-        ))),
+        (Object::String(l), Object::String(r)) => {
+            eval_string_infix_expression(operator, l, r, left, right)
+        }
+        _ => new_error(format!("type mismatch: {left} {operator} {right}")),
     }
 }
 
@@ -343,78 +312,56 @@ fn eval_prefix_expression(operator: &str, right: Object) -> Object {
     match operator {
         "!" => eval_bang_operator_expression(right),
         "-" => eval_minus_prefix_expression(right),
-        _ => Object::Error(new_error(format!("unknown operator: {operator} {right}",))),
+        _ => new_error(format!("unknown operator: {operator} {right}")),
     }
 }
 
 fn eval_string_infix_expression(
     operator: &str,
-    left: &object::StringLiteral,
-    right: &object::StringLiteral,
+    left: &str,
+    right: &str,
+    left_obj: &Object,
+    right_obj: &Object,
 ) -> Object {
     match operator {
-        "+" => Object::String(object::StringLiteral {
-            value: format!("{}{}", left.value, right.value),
-        }),
-        _ => Object::Error(new_error(format!(
-            "unknown operator: {left} {operator} {right}",
-        ))),
+        "+" => Object::String(format!("{}{}", left, right)),
+        _ => new_error(format!(
+            "unknown operator: {left_obj} {operator} {right_obj}"
+        )),
     }
 }
 
-fn eval_integer_infix_expression(
-    operator: &str,
-    left: &object::Integer,
-    right: &object::Integer,
-) -> Object {
+fn eval_integer_infix_expression(operator: &str, left: &i64, right: &i64) -> Object {
     match operator {
-        "+" => Object::Integer(object::Integer {
-            value: left.value + right.value,
-        }),
-        "-" => Object::Integer(object::Integer {
-            value: left.value - right.value,
-        }),
-        "*" => Object::Integer(object::Integer {
-            value: left.value * right.value,
-        }),
-        "/" => Object::Integer(object::Integer {
-            value: left.value / right.value,
-        }),
-        "<" => Object::Boolean(object::Boolean {
-            value: left.value < right.value,
-        }),
-        ">" => Object::Boolean(object::Boolean {
-            value: left.value > right.value,
-        }),
-        "==" => Object::Boolean(object::Boolean {
-            value: left.value == right.value,
-        }),
-        "!=" => Object::Boolean(object::Boolean {
-            value: left.value != right.value,
-        }),
-        _ => Object::Error(new_error(format!(
-            "unknown operator: {left} {operator} {right}"
-        ))),
+        "+" => Object::Integer(left + right),
+        "-" => Object::Integer(left - right),
+        "*" => Object::Integer(left * right),
+        "/" => Object::Integer(left / right),
+        "<" => Object::Boolean(left < right),
+        ">" => Object::Boolean(left > right),
+        "==" => Object::Boolean(left == right),
+        "!=" => Object::Boolean(left != right),
+        _ => new_error(format!("unknown operator: {left} {operator} {right}")),
     }
 }
 
 fn eval_minus_prefix_expression(right: Object) -> Object {
     match right {
-        Object::Integer(i) => Object::Integer(object::Integer { value: -i.value }),
-        _ => Object::Error(new_error(format!("unknown operator: -{right}"))),
+        Object::Integer(i) => Object::Integer(-i),
+        _ => new_error(format!("unknown operator: -{right}")),
     }
 }
 
 fn eval_bang_operator_expression(right: Object) -> Object {
-    let true_stmt = Object::Boolean(object::Boolean { value: true });
-    let false_stmt = Object::Boolean(object::Boolean { value: false });
+    let true_stmt = Object::Boolean(true);
+    let false_stmt = Object::Boolean(false);
 
     match right {
-        Object::Boolean(b) => match b.value {
+        Object::Boolean(b) => match b {
             true => false_stmt,
             false => true_stmt,
         },
-        Object::Null(_) => true_stmt,
+        Object::Null => true_stmt,
         _ => false_stmt,
     }
 }
@@ -437,28 +384,25 @@ mod tests {
         let program = p.parse_program().expect("Program Is None");
         let env = object::Enviroment::new();
 
-        eval(Node::Program(program), &Rc::new(RefCell::new(env))).expect("Evaluation returned None")
+        eval(Node::Program(program), &Rc::new(RefCell::new(env)))
     }
 
-    fn test_integer_object(obj: &Object, expected: i64) {
+    fn test_integer_object(obj: &Object, expected: &i64) {
         assert!(matches!(obj, Object::Integer(_)), "Object is not Integer");
         if let Object::Integer(result) = obj {
-            assert_eq!(result.value, expected)
+            assert_eq!(result, expected)
         }
     }
 
     fn test_boolean_object(obj: Object, expected: bool) {
         assert!(matches!(obj, Object::Boolean(_)), "Object is not Integer");
         if let Object::Boolean(result) = obj {
-            assert_eq!(result.value, expected)
+            assert_eq!(result, expected)
         }
     }
 
     fn test_null_object(obj: Object) {
-        assert!(
-            matches!(obj, Object::Null(object::Null)),
-            "object is not NULL."
-        )
+        assert!(matches!(obj, Object::Null), "object is not NULL.")
     }
 
     #[test]
@@ -533,7 +477,7 @@ mod tests {
 
         for tt in test.iter() {
             let evaluated = test_eval(tt.input);
-            test_integer_object(&evaluated, tt.expected);
+            test_integer_object(&evaluated, &tt.expected);
         }
     }
 
@@ -671,31 +615,31 @@ mod tests {
         let test: [TestCase; 8] = [
             TestCase {
                 input: "if (true) { 10 }",
-                expected: Object::Integer(object::Integer { value: 10 }),
+                expected: Object::Integer(10),
             },
             TestCase {
                 input: "if (false) { 10 }",
-                expected: Object::Null(object::Null),
+                expected: Object::Null,
             },
             TestCase {
                 input: "if (1) { 10 }",
-                expected: Object::Integer(object::Integer { value: 10 }),
+                expected: Object::Integer(10),
             },
             TestCase {
                 input: "if (1 < 2) { 10 }",
-                expected: Object::Integer(object::Integer { value: 10 }),
+                expected: Object::Integer(10),
             },
             TestCase {
                 input: "if (1 > 2) { 10 }",
-                expected: Object::Null(object::Null),
+                expected: Object::Null,
             },
             TestCase {
                 input: "if (1 > 2) { 10 } else { 20 }",
-                expected: Object::Integer(object::Integer { value: 20 }),
+                expected: Object::Integer(20),
             },
             TestCase {
                 input: "if (1 < 2) { 10 } else { 20 }",
-                expected: Object::Integer(object::Integer { value: 10 }),
+                expected: Object::Integer(10),
             },
             TestCase {
                 input: "
@@ -706,14 +650,14 @@ mod tests {
                     return 1;
                 }
                 ",
-                expected: Object::Integer(object::Integer { value: 10 }),
+                expected: Object::Integer(10),
             },
         ];
 
         for tt in test.iter() {
             let evaluated = test_eval(tt.input);
             match &tt.expected {
-                Object::Integer(i) => test_integer_object(&evaluated, i.value),
+                Object::Integer(i) => test_integer_object(&evaluated, i),
                 _ => test_null_object(evaluated),
             }
         }
@@ -747,7 +691,7 @@ mod tests {
 
         for tt in test.iter() {
             let evaluated = test_eval(tt.input);
-            test_integer_object(&evaluated, tt.expected);
+            test_integer_object(&evaluated, &tt.expected);
         }
     }
 
@@ -816,7 +760,7 @@ mod tests {
             );
 
             if let Object::Error(err) = evaluation {
-                assert_eq!(err.message, tt.expected, "Wrong error message.")
+                assert_eq!(err, tt.expected, "Wrong error message.")
             }
         }
     }
@@ -848,7 +792,7 @@ mod tests {
         ];
 
         for tt in test.iter() {
-            test_integer_object(&test_eval(tt.input), tt.expected);
+            test_integer_object(&test_eval(tt.input), &tt.expected);
         }
     }
 
@@ -914,7 +858,7 @@ mod tests {
         ];
 
         for tt in test.iter() {
-            test_integer_object(&test_eval(tt.input), tt.expected);
+            test_integer_object(&test_eval(tt.input), &tt.expected);
         }
     }
 
@@ -923,11 +867,7 @@ mod tests {
         let input = "\"Hello World!\"";
         let evaluated = test_eval(input);
         match evaluated {
-            Object::String(s) => assert_eq!(
-                s.value, "Hello World!",
-                "String has wrong value. got={}",
-                s.value
-            ),
+            Object::String(s) => assert_eq!(s, "Hello World!", "String has wrong value. got={}", s),
             _ => panic!("object is not String. got={}", evaluated),
         }
     }
@@ -937,11 +877,7 @@ mod tests {
         let input = r#""Hello" + " " + "World!""#;
         let evaluated = test_eval(input);
         match evaluated {
-            Object::String(s) => assert_eq!(
-                s.value, "Hello World!",
-                "String has wrong value. got={}",
-                s.value
-            ),
+            Object::String(s) => assert_eq!(s, "Hello World!", "String has wrong value. got={}", s),
             _ => panic!("object is not String. got={}", evaluated),
         }
     }
@@ -955,40 +891,34 @@ mod tests {
         let tests: [TestCase; 5] = [
             TestCase {
                 input: r#"len("")"#,
-                expected: Object::Integer(object::Integer { value: 0 }),
+                expected: Object::Integer(0),
             },
             TestCase {
                 input: r#"len("four")"#,
-                expected: Object::Integer(object::Integer { value: 4 }),
+                expected: Object::Integer(4),
             },
             TestCase {
                 input: r#"len("hello world")"#,
-                expected: Object::Integer(object::Integer { value: 11 }),
+                expected: Object::Integer(11),
             },
             TestCase {
                 input: "len(1)",
-                expected: Object::Error(object::Error {
-                    message: "argument to `len` not supported, got INTEGER".to_string(),
-                }),
+                expected: Object::Error("argument to `len` not supported, got INTEGER".to_string()),
             },
             TestCase {
                 input: r#"len("one", "two")"#,
-                expected: Object::Error(object::Error {
-                    message: "wrong number of arguments. got=2, want=1".to_string(),
-                }),
+                expected: Object::Error("wrong number of arguments. got=2, want=1".to_string()),
             },
         ];
 
         for tt in tests.iter() {
             let evaluated = test_eval(tt.input);
             match &tt.expected {
-                Object::Integer(i) => test_integer_object(&evaluated, i.value),
+                Object::Integer(i) => test_integer_object(&evaluated, i),
                 Object::Error(e) => match &tt.expected {
-                    Object::Error(ee) => assert_eq!(
-                        ee.message, e.message,
-                        "wrong error message. expected=`{}`, got=`{}`",
-                        ee.message, e.message
-                    ),
+                    Object::Error(ee) => {
+                        assert_eq!(ee, e, "wrong error message. expected=`{}`, got=`{}`", ee, e)
+                    }
                     _ => panic!("Expected was not an error"),
                 },
                 _ => panic!("Return unexpected object: {}", tt.expected),
@@ -1005,14 +935,14 @@ mod tests {
         match evaluated {
             Object::Array(arr) => {
                 assert_eq!(
-                    arr.elements.len(),
+                    arr.len(),
                     3,
                     "array has wrong num of elements. got={}",
-                    arr.elements.len()
+                    arr.len()
                 );
-                test_integer_object(&arr.elements[0], 1);
-                test_integer_object(&arr.elements[1], 4);
-                test_integer_object(&arr.elements[2], 6);
+                test_integer_object(&arr[0], &1);
+                test_integer_object(&arr[1], &4);
+                test_integer_object(&arr[2], &6);
             }
             _ => panic!("Evaluated in not Array"),
         }
@@ -1028,50 +958,50 @@ mod tests {
         let test: [TestCase; 10] = [
             TestCase {
                 input: "[1, 2, 3][0]",
-                expected: Object::Integer(object::Integer { value: 1 }),
+                expected: Object::Integer(1),
             },
             TestCase {
                 input: "[1, 2, 3][1]",
-                expected: Object::Integer(object::Integer { value: 2 }),
+                expected: Object::Integer(2),
             },
             TestCase {
                 input: "[1, 2, 3][2]",
-                expected: Object::Integer(object::Integer { value: 3 }),
+                expected: Object::Integer(3),
             },
             TestCase {
                 input: "let i = 0; [1][i];",
-                expected: Object::Integer(object::Integer { value: 1 }),
+                expected: Object::Integer(1),
             },
             TestCase {
                 input: "[1, 2, 3][1 + 1];",
-                expected: Object::Integer(object::Integer { value: 3 }),
+                expected: Object::Integer(3),
             },
             TestCase {
                 input: "let myArray = [1, 2, 3]; myArray[2];",
-                expected: Object::Integer(object::Integer { value: 3 }),
+                expected: Object::Integer(3),
             },
             TestCase {
                 input: "let myArray = [1, 2, 3]; myArray[0] + myArray[1] + myArray[2];",
-                expected: Object::Integer(object::Integer { value: 6 }),
+                expected: Object::Integer(6),
             },
             TestCase {
                 input: "let myArray = [1, 2, 3]; let i = myArray[0]; myArray[i]",
-                expected: Object::Integer(object::Integer { value: 2 }),
+                expected: Object::Integer(2),
             },
             TestCase {
                 input: "[1, 2, 3][3]",
-                expected: Object::Null(object::Null),
+                expected: Object::Null,
             },
             TestCase {
                 input: "[1, 2, 3][-1]",
-                expected: Object::Null(object::Null),
+                expected: Object::Null,
             },
         ];
 
         for tt in test.iter() {
             let evaluated = test_eval(tt.input);
             match &tt.expected {
-                Object::Integer(i) => test_integer_object(&evaluated, i.value),
+                Object::Integer(i) => test_integer_object(&evaluated, i),
                 _ => test_null_object(evaluated),
             }
         }
@@ -1094,35 +1024,19 @@ mod tests {
         match evaluated {
             Object::Hash(result) => {
                 let expected = HashMap::from([
-                    (
-                        Hashable::String(object::StringLiteral {
-                            value: "one".to_string(),
-                        }),
-                        1,
-                    ),
-                    (
-                        Hashable::String(object::StringLiteral {
-                            value: "two".to_string(),
-                        }),
-                        2,
-                    ),
-                    (
-                        Hashable::String(object::StringLiteral {
-                            value: "three".to_string(),
-                        }),
-                        3,
-                    ),
-                    (Hashable::Integer(object::Integer { value: 4 }), 4),
-                    (Hashable::Boolean(object::Boolean { value: true }), 5),
-                    (Hashable::Boolean(object::Boolean { value: false }), 6),
+                    (Hashable::String("one".to_string()), 1),
+                    (Hashable::String("two".to_string()), 2),
+                    (Hashable::String("three".to_string()), 3),
+                    (Hashable::Integer(4), 4),
+                    (Hashable::Boolean(true), 5),
+                    (Hashable::Boolean(false), 6),
                 ]);
 
                 for (expected_key, expected_value) in expected.iter() {
                     let pair = result
-                        .pairs
                         .get(expected_key)
                         .expect("no pair for given key in Pairs");
-                    test_integer_object(pair, *expected_value);
+                    test_integer_object(pair, expected_value);
                 }
             }
             _ => panic!("Eval didn't return Hash."),
@@ -1139,38 +1053,38 @@ mod tests {
         let test: [TestCase; 7] = [
             TestCase {
                 input: "{\"foo\": 5}[\"foo\"]",
-                expected: Object::Integer(object::Integer { value: 5 }),
+                expected: Object::Integer(5),
             },
             TestCase {
                 input: "{\"foo\": 5}[\"bar\"]",
-                expected: Object::Null(object::Null),
+                expected: Object::Null,
             },
             TestCase {
                 input: "let key = \"foo\"; {\"foo\": 5}[key]",
-                expected: Object::Integer(object::Integer { value: 5 }),
+                expected: Object::Integer(5),
             },
             TestCase {
                 input: "{}[\"foo\"]",
-                expected: Object::Null(object::Null),
+                expected: Object::Null,
             },
             TestCase {
                 input: "{5: 5}[5]",
-                expected: Object::Integer(object::Integer { value: 5 }),
+                expected: Object::Integer(5),
             },
             TestCase {
                 input: "{true:5}[true]",
-                expected: Object::Integer(object::Integer { value: 5 }),
+                expected: Object::Integer(5),
             },
             TestCase {
                 input: "{false: 5}[false]",
-                expected: Object::Integer(object::Integer { value: 5 }),
+                expected: Object::Integer(5),
             },
         ];
 
         for tt in test.iter() {
             let evaluated = test_eval(tt.input);
             match &tt.expected {
-                Object::Integer(i) => test_integer_object(&evaluated, i.value),
+                Object::Integer(i) => test_integer_object(&evaluated, i),
                 _ => test_null_object(evaluated),
             }
         }
