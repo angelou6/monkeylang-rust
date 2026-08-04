@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use crate::lexer::token::Token;
+use crate::{lexer::token::Token, parser::hash::FakeHash};
 
 #[derive(Clone)]
 pub struct ExpressionStatement {
@@ -55,6 +55,18 @@ pub struct Boolean {
 }
 
 #[derive(Clone)]
+pub struct StringLiteral {
+    pub token: Token,
+    pub value: String,
+}
+
+#[derive(Clone)]
+pub struct ArrayLiteral {
+    pub token: Token,
+    pub elements: Vec<Expression>,
+}
+
+#[derive(Clone)]
 pub struct BlockStatement {
     pub token: Token,
     pub statements: Vec<Statement>,
@@ -80,6 +92,19 @@ pub struct CallExpression {
     pub token: Token,
     pub function: Box<Expression>,
     pub arguments: Vec<Expression>,
+}
+
+#[derive(Clone)]
+pub struct IndexExpression {
+    pub token: Token,
+    pub left: Box<Expression>,
+    pub index: Box<Expression>,
+}
+
+#[derive(Clone)]
+pub struct HashLiteral {
+    pub token: Token,
+    pub pairs: Vec<FakeHash>,
 }
 
 pub struct Program {
@@ -109,6 +134,10 @@ pub enum Expression {
     Call(CallExpression),
     Identifier(Identifier),
     Boolean(Boolean),
+    String(StringLiteral),
+    Array(ArrayLiteral),
+    Hash(HashLiteral),
+    Index(IndexExpression),
     IntegerLiteral(IntegerLiteral),
 }
 
@@ -142,7 +171,11 @@ impl Expression {
             Expression::Call(expr) => expr.token_literal(),
             Expression::Identifier(expr) => expr.token_literal(),
             Expression::Boolean(expr) => expr.token_literal(),
+            Expression::String(expr) => expr.token_literal(),
             Expression::IntegerLiteral(expr) => expr.token_literal(),
+            Expression::Array(expr) => expr.token_literal(),
+            Expression::Index(expr) => expr.token_literal(),
+            Expression::Hash(expr) => expr.token_literal(),
         }
     }
 
@@ -155,7 +188,11 @@ impl Expression {
             Expression::Call(expr) => expr.string(),
             Expression::Identifier(expr) => expr.string(),
             Expression::Boolean(expr) => expr.string(),
+            Expression::String(expr) => expr.string(),
             Expression::IntegerLiteral(expr) => expr.string(),
+            Expression::Array(expr) => expr.string(),
+            Expression::Index(expr) => expr.string(),
+            Expression::Hash(expr) => expr.string(),
         }
     }
 }
@@ -311,6 +348,68 @@ impl Boolean {
 
     fn string(&self) -> String {
         self.token.literal.to_string()
+    }
+
+    fn expression_node(&self) {}
+}
+
+impl StringLiteral {
+    fn token_literal(&self) -> &str {
+        &self.token.literal
+    }
+
+    fn string(&self) -> String {
+        self.token.literal.to_string()
+    }
+
+    fn expression_node(&self) {}
+}
+
+impl ArrayLiteral {
+    fn token_literal(&self) -> &str {
+        &self.token.literal
+    }
+
+    fn string(&self) -> String {
+        format!(
+            "[{}]",
+            self.elements
+                .iter()
+                .map(|e| e.string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+
+    fn expression_node(&self) {}
+}
+
+impl HashLiteral {
+    fn token_literal(&self) -> &str {
+        &self.token.literal
+    }
+
+    fn string(&self) -> String {
+        format!(
+            "{{{}}}",
+            self.pairs
+                .iter()
+                .map(|m| m.string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+
+    fn expression_node(&self) {}
+}
+
+impl IndexExpression {
+    fn token_literal(&self) -> &str {
+        &self.token.literal
+    }
+
+    fn string(&self) -> String {
+        format!("({}[{}])", self.left.string(), self.index.string())
     }
 
     fn expression_node(&self) {}

@@ -5,11 +5,14 @@ use crate::{
         lexer::Lexer,
         token::{Token, TokenType},
     },
-    parser::ast::{self, Expression, Statement},
+    parser::{
+        ast::{self, Expression, Statement},
+        hash::FakeHash,
+    },
 };
 
 type PrefixParseFn<'src> = fn(&mut Parser<'src>) -> Option<Expression>;
-type InfixParseFn<'src> = fn(&mut Parser<'src>, Expression) -> Expression;
+type InfixParseFn<'src> = fn(&mut Parser<'src>, Expression) -> Option<Expression>;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Precedence {
@@ -20,6 +23,7 @@ enum Precedence {
     Product,
     Prefix,
     Call,
+    Index,
 }
 
 static PRECEDENCES: LazyLock<HashMap<TokenType, Precedence>> = LazyLock::new(|| {
@@ -33,6 +37,7 @@ static PRECEDENCES: LazyLock<HashMap<TokenType, Precedence>> = LazyLock::new(|| 
         (TokenType::Slash, Precedence::Product),
         (TokenType::Asterisk, Precedence::Product),
         (TokenType::Lparen, Precedence::Call),
+        (TokenType::Lbracket, Precedence::Index),
     ])
 });
 
@@ -67,9 +72,12 @@ impl<'a> Parser<'a> {
         p.register_prefix(TokenType::Minus, Parser::parse_prefix_expression);
         p.register_prefix(TokenType::True, Parser::parse_boolean);
         p.register_prefix(TokenType::False, Parser::parse_boolean);
+        p.register_prefix(TokenType::String, Parser::parse_string_literal);
         p.register_prefix(TokenType::Lparen, Parser::parse_grouped_expression);
         p.register_prefix(TokenType::If, Parser::parse_if_expression);
         p.register_prefix(TokenType::Function, Parser::parse_function_literal);
+        p.register_prefix(TokenType::Lbracket, Parser::parse_array_literal);
+        p.register_prefix(TokenType::Lbrace, Parser::parse_hash_literal);
 
         p.register_infix(TokenType::Plus, Parser::parse_infix_expression);
         p.register_infix(TokenType::Minus, Parser::parse_infix_expression);
@@ -79,6 +87,7 @@ impl<'a> Parser<'a> {
         p.register_infix(TokenType::NotEq, Parser::parse_infix_expression);
         p.register_infix(TokenType::Lt, Parser::parse_infix_expression);
         p.register_infix(TokenType::Gt, Parser::parse_infix_expression);
+        p.register_infix(TokenType::Lbracket, Parser::parse_index_expression);
         p.register_infix(TokenType::Lparen, Parser::parse_call_expression);
 
         p
@@ -134,7 +143,7 @@ impl<'a> Parser<'a> {
         false
     }
 
-    fn parse_prefix_expression(&mut self) -> Option<ast::Expression> {
+    fn parse_prefix_expression(&mut self) -> Option<Expression> {
         let tok = self.cur_token.clone();
         self.next_token();
 
@@ -145,48 +154,42 @@ impl<'a> Parser<'a> {
         }))
     }
 
-    fn parse_call_expression(&mut self, function: ast::Expression) -> Expression {
-        Expression::Call(ast::CallExpression {
+    fn parse_index_expression(&mut self, left: ast::Expression) -> Option<Expression> {
+        let token = self.cur_token.clone();
+        self.next_token();
+
+        let index = self.parse_expression(Precedence::Lowest).unwrap();
+
+        if !self.expect_peek(TokenType::Rbracket) {
+            None
+        } else {
+            Some(Expression::Index(ast::IndexExpression {
+                token: token,
+                left: Box::new(left),
+                index: Box::new(index),
+            }))
+        }
+    }
+
+    fn parse_call_expression(&mut self, function: ast::Expression) -> Option<Expression> {
+        Some(Expression::Call(ast::CallExpression {
             token: self.cur_token.clone(),
             function: Box::new(function),
-            arguments: self.parse_call_arguments(),
-        })
+            arguments: self.parse_expression_list(TokenType::Rparen),
+        }))
     }
 
-    fn parse_call_arguments(&mut self) -> Vec<ast::Expression> {
-        let mut args = vec![];
-        if self.peek_token_is(&TokenType::Rparen) {
-            self.next_token();
-            return args;
-        }
-
-        self.next_token();
-        args.push(self.parse_expression(Precedence::Lowest).unwrap());
-
-        while self.peek_token_is(&TokenType::Comma) {
-            self.next_token();
-            self.next_token();
-            args.push(self.parse_expression(Precedence::Lowest).unwrap());
-        }
-
-        if !self.expect_peek(TokenType::Rparen) {
-            return vec![];
-        }
-
-        args
-    }
-
-    fn parse_infix_expression(&mut self, left: Expression) -> Expression {
+    fn parse_infix_expression(&mut self, left: Expression) -> Option<Expression> {
         let tok = self.cur_token.clone();
         let precedence = self.current_precedence();
         self.next_token();
 
-        Expression::Infix(ast::InfixExpression {
+        Some(Expression::Infix(ast::InfixExpression {
             token: tok.clone(),
             operator: tok.literal,
             left: Box::new(left),
             right: Box::new(self.parse_expression(precedence).unwrap()),
-        })
+        }))
     }
 
     fn parse_identifier(&mut self) -> Option<Expression> {
@@ -232,6 +235,13 @@ impl<'a> Parser<'a> {
         Some(Expression::Boolean(ast::Boolean {
             token: self.cur_token.clone(),
             value: self.current_token_is(TokenType::True),
+        }))
+    }
+
+    fn parse_string_literal(&mut self) -> Option<Expression> {
+        Some(Expression::String(ast::StringLiteral {
+            token: self.cur_token.clone(),
+            value: self.cur_token.literal.to_string(),
         }))
     }
 
@@ -333,6 +343,67 @@ impl<'a> Parser<'a> {
         identifiers
     }
 
+    fn parse_expression_list(&mut self, end: TokenType) -> Vec<ast::Expression> {
+        let mut list = vec![];
+
+        if self.peek_token_is(&end) {
+            self.next_token();
+            return list;
+        }
+
+        self.next_token();
+        list.push(self.parse_expression(Precedence::Lowest).unwrap());
+
+        while self.peek_token_is(&TokenType::Comma) {
+            self.next_token();
+            self.next_token();
+            list.push(self.parse_expression(Precedence::Lowest).unwrap());
+        }
+
+        if !self.expect_peek(end) {
+            return vec![];
+        }
+
+        list
+    }
+
+    fn parse_array_literal(&mut self) -> Option<Expression> {
+        Some(Expression::Array(ast::ArrayLiteral {
+            token: self.cur_token.clone(),
+            elements: self.parse_expression_list(TokenType::Rbracket),
+        }))
+    }
+
+    fn parse_hash_literal(&mut self) -> Option<Expression> {
+        let mut hash = ast::HashLiteral {
+            token: self.cur_token.clone(),
+            pairs: vec![],
+        };
+
+        while !self.peek_token_is(&TokenType::Rbrace) {
+            self.next_token();
+            let key = self.parse_expression(Precedence::Lowest).unwrap();
+
+            if !self.expect_peek(TokenType::Colon) {
+                return None;
+            }
+
+            self.next_token();
+            let value = self.parse_expression(Precedence::Lowest).unwrap();
+            hash.pairs.push(FakeHash::new(key, value));
+
+            if !self.peek_token_is(&TokenType::Rbrace) && !self.expect_peek(TokenType::Comma) {
+                return None;
+            }
+        }
+
+        if !self.expect_peek(TokenType::Rbrace) {
+            return None;
+        }
+
+        Some(Expression::Hash(hash))
+    }
+
     fn parse_function_literal(&mut self) -> Option<Expression> {
         let tok = self.cur_token.clone();
         if !self.expect_peek(TokenType::Lparen) {
@@ -393,7 +464,7 @@ impl<'a> Parser<'a> {
                     };
 
                     self.next_token();
-                    left_exp = infix(self, left_exp);
+                    left_exp = infix(self, left_exp).unwrap();
                 }
                 Some(left_exp)
             }
@@ -931,7 +1002,7 @@ mod tests {
             expected: &'a str,
         }
 
-        let tests: [TestCase; 25] = [
+        let tests: [TestCase; 27] = [
             TestCase {
                 input: "-a * b",
                 expected: "((-a) * b)",
@@ -1031,6 +1102,14 @@ mod tests {
             TestCase {
                 input: "add(a + b + c * d / f + g)",
                 expected: "add((((a + b) + ((c * d) / f)) + g))",
+            },
+            TestCase {
+                input: "a * [1, 2, 3, 4][b * c] * d",
+                expected: "((a * ([1, 2, 3, 4][(b * c)])) * d)",
+            },
+            TestCase {
+                input: "add(a * b[2], b[1], 2 * [1, 2][1])",
+                expected: "add((a * (b[2])), (b[1]), (2 * ([1, 2][1])))",
             },
         ];
 
@@ -1377,6 +1456,222 @@ mod tests {
                 infix_expression_helper(&exp.arguments[1], Expected::Int(2), "*", Expected::Int(3));
                 infix_expression_helper(&exp.arguments[2], Expected::Int(4), "+", Expected::Int(5));
             }
+        }
+    }
+
+    #[test]
+    fn test_string_literal_expression() {
+        let input = "\"hello world\";";
+
+        let l = Lexer::new(input);
+        let mut p = Parser::new(l);
+        let program = p.parse_program().expect("Program is None");
+        check_parser_error(p);
+
+        assert!(
+            matches!(program.statements[0], Statement::Expression(_)),
+            "program.Statements[0] is not ast.ExpressionStatement."
+        );
+        if let Statement::Expression(stmt) = &program.statements[0] {
+            assert!(
+                matches!(
+                    stmt.expression.as_ref().expect("Expression is empty"),
+                    Expression::String(_)
+                ),
+                "exp not *ast.StringLiteral."
+            );
+
+            if let Some(Expression::String(literal)) = &stmt.expression {
+                assert_eq!(
+                    literal.value, "hello world",
+                    "literal.Value not hello world. got={}",
+                    literal.value
+                )
+            }
+        }
+    }
+
+    #[test]
+    fn test_parsing_array_literal() {
+        let input = "[1, 2 * 2, 3 + 3]";
+
+        let l = Lexer::new(input);
+        let mut p = Parser::new(l);
+        let program = p.parse_program().expect("Program is None");
+
+        match &program.statements[0] {
+            Statement::Expression(stmt) => match stmt.expression.as_ref().unwrap() {
+                Expression::Array(array) => {
+                    assert_eq!(
+                        array.elements.len(),
+                        3,
+                        "len(array.Elements) not 3. got={}",
+                        array.elements.len()
+                    );
+                    integer_literal_helper(&array.elements[0], 1);
+                    infix_expression_helper(
+                        &array.elements[1],
+                        Expected::Int(2),
+                        "*",
+                        Expected::Int(2),
+                    );
+                    infix_expression_helper(
+                        &array.elements[2],
+                        Expected::Int(3),
+                        "+",
+                        Expected::Int(3),
+                    );
+                }
+                _ => panic!("exp not ast.ArrayLiteral."),
+            },
+            _ => panic!("program.statements[0] is not *ast.ExpressionStatement"),
+        }
+    }
+
+    #[test]
+    fn test_parsing_index_expression() {
+        let input = "myArray[1 + 1]";
+
+        let l = Lexer::new(input);
+        let mut p = Parser::new(l);
+        let program = p.parse_program().expect("Program is None");
+        check_parser_error(p);
+
+        match &program.statements[0] {
+            Statement::Expression(stmt) => match stmt.expression.as_ref().unwrap() {
+                Expression::Index(index_exp) => {
+                    identifier_helper(&index_exp.left, "myArray");
+                    infix_expression_helper(
+                        &index_exp.index,
+                        Expected::Int(1),
+                        "+",
+                        Expected::Int(1),
+                    );
+                }
+                _ => panic!("exp not *ast.IndexExpression."),
+            },
+            _ => panic!("stmt not *ast.ExpressionStatement"),
+        }
+    }
+
+    #[test]
+    fn test_parsing_hash_literals_string_key() {
+        let input = r#"{"one": 1, "two": 2, "three": 3}"#;
+
+        let l = Lexer::new(input);
+        let mut p = Parser::new(l);
+        let program = p.parse_program().expect("Program is None");
+        check_parser_error(p);
+
+        match &program.statements[0] {
+            Statement::Expression(stmt) => match stmt.expression.as_ref().unwrap() {
+                Expression::Hash(hash) => {
+                    assert_eq!(
+                        hash.pairs.len(),
+                        3,
+                        "hash.Pairs has wrong length. got {}",
+                        hash.pairs.len()
+                    );
+
+                    let expected: HashMap<String, i64> = HashMap::from([
+                        (String::from("one"), 1),
+                        (String::from("two"), 2),
+                        (String::from("three"), 3),
+                    ]);
+                    for fake_hash in hash.pairs.iter() {
+                        match &fake_hash.key {
+                            Expression::String(s) => {
+                                let expected_value =
+                                    expected.get(&s.value).expect("Could not get value");
+                                integer_literal_helper(&fake_hash.value, *expected_value);
+                            }
+                            _ => panic!("key is not ast.StringLiteral."),
+                        }
+                    }
+                }
+                _ => panic!("exp is not ast.HashLiteral."),
+            },
+            _ => panic!("program.statements[0] not Statement::Expression"),
+        }
+    }
+
+    #[test]
+    fn test_parsing_empty_hash_literal() {
+        let input = "{}";
+
+        let l = Lexer::new(input);
+        let mut p = Parser::new(l);
+        let program = p.parse_program().expect("Program is None");
+        check_parser_error(p);
+
+        match &program.statements[0] {
+            Statement::Expression(stmt) => match stmt.expression.as_ref().unwrap() {
+                Expression::Hash(hash) => {
+                    assert_eq!(
+                        hash.pairs.len(),
+                        0,
+                        "hash.Pairs has wrong length. got {}",
+                        hash.pairs.len()
+                    );
+                }
+                _ => panic!("exp is not ast.HashLiteral."),
+            },
+            _ => panic!("program.statements[0] not Statement::Expression"),
+        }
+    }
+
+    #[test]
+    fn test_parsing_hash_literals_with_expressions() {
+        let input = r#"{"one": 0 + 1, "two": 10 - 8, "three": 15 / 5}"#;
+
+        let l = Lexer::new(input);
+        let mut p = Parser::new(l);
+        let program = p.parse_program().expect("Program is None");
+        check_parser_error(p);
+
+        match &program.statements[0] {
+            Statement::Expression(stmt) => match stmt.expression.as_ref().unwrap() {
+                Expression::Hash(hash) => {
+                    assert_eq!(
+                        hash.pairs.len(),
+                        3,
+                        "hash.Pairs has wrong length. got {}",
+                        hash.pairs.len()
+                    );
+
+                    fn match_fn(key: &str, exp: &Expression) {
+                        match key {
+                            "one" => infix_expression_helper(
+                                exp,
+                                Expected::Int(0),
+                                "+",
+                                Expected::Int(1),
+                            ),
+                            "two" => infix_expression_helper(
+                                exp,
+                                Expected::Int(10),
+                                "-",
+                                Expected::Int(8),
+                            ),
+                            "three" => infix_expression_helper(
+                                exp,
+                                Expected::Int(15),
+                                "/",
+                                Expected::Int(5),
+                            ),
+                            _ => panic!("unknown test"),
+                        }
+                    }
+                    for fake_hash in hash.pairs.iter() {
+                        match &fake_hash.key {
+                            Expression::String(s) => match_fn(&s.value, &fake_hash.value),
+                            _ => panic!("key is not ast.StringLiteral."),
+                        }
+                    }
+                }
+                _ => panic!("exp is not ast.HashLiteral."),
+            },
+            _ => panic!("program.statements[0] not Statement::Expression"),
         }
     }
 }

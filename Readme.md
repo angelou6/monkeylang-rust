@@ -8,4 +8,4 @@ Don't use this repo as a reference. I'm terrible at programming.
 - [x] Lexing
 - [x] Parsing
 - [x] Evaluation
-- [ ] Extending the Interpreter
+- [x] Extending the Interpreter

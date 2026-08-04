@@ -7,6 +7,9 @@ pub enum TokenType {
 
     Ident,
     Int,
+    True,
+    False,
+    String,
 
     Assign,
     Plus,
@@ -22,17 +25,18 @@ pub enum TokenType {
     NotEq,
 
     Comma,
+    Colon,
     Semicolon,
 
     Lparen,
     Rparen,
     Lbrace,
     Rbrace,
+    Lbracket,
+    Rbracket,
 
     Function,
     Let,
-    True,
-    False,
     If,
     Else,
     Return,
