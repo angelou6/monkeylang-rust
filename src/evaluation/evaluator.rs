@@ -3,7 +3,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use crate::{
     evaluation::{
         builtins::BUILTINS,
-        object::{self, Enviroment, Object},
+        object::{self, Object},
     },
     parser::ast::{self, Expression, HashLiteral, Node, Statement},
 };
@@ -222,10 +222,7 @@ fn eval_identifier(node: ast::Identifier, env: &Rc<RefCell<object::Enviroment>>)
     }
 }
 
-fn eval_expression(
-    exps: Vec<ast::Expression>,
-    env: &Rc<RefCell<object::Enviroment>>,
-) -> Vec<Object> {
+fn eval_expression(exps: Vec<Expression>, env: &Rc<RefCell<object::Enviroment>>) -> Vec<Object> {
     let mut result = vec![];
     for e in exps.into_iter() {
         let evaluated = eval(Node::Expression(e), env);
@@ -253,7 +250,7 @@ fn apply_function(func: Object, args: Vec<Object>) -> Object {
 }
 
 fn extended_function_env(func: &object::Function, args: Vec<Object>) -> object::Enviroment {
-    let mut env = Enviroment::new_enclosed_enviroment(&func.env);
+    let mut env = object::Enviroment::new_enclosed_enviroment(&func.env);
     for (i, param) in func.parameters.iter().enumerate() {
         env.set(&param.value, args[i].clone());
     }

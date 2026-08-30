@@ -132,7 +132,6 @@ impl<'a> Lexer<'a> {
     }
 }
 
-// This is why tests should be in their own files...
 #[cfg(test)]
 mod tests {
     use crate::lexer::token::TokenType;
